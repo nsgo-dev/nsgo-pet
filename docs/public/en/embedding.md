@@ -1,6 +1,8 @@
 ---
 title: Embedding the engine
 description: Add a desktop pet to your own NSGo app, in your layout or in a window of its own.
+group: Developers
+order: 30
 ---
 
 The pet engine behind nsgo-pet is a Go module any [NSGo](https://github.com/nsgo-dev/nsgo) app can import: the pack format, the rules that choose clips and the view that plays them. It ships no pets; your app brings its own packs, each under its own license.
@@ -13,7 +15,7 @@ go get github.com/nsgo-dev/nsgo-pet/pet@main
 
 ## Bring a pack
 
-A pet is a [pack](../packs/): a folder of clips and rules, with no code. Make your own, or ship one of [nsgo-pet's pets](../pets/) by copying its folder from [`resources/pets/`](https://github.com/nsgo-dev/nsgo-pet/tree/main/resources/pets) into your app's `resources/pets/`, keeping its `NOTICE.md` and its license.
+A pet is a [pack](packs.md): a folder of clips and rules, with no code. Make your own, or ship one of [nsgo-pet's pets](pets.md) by copying its folder from [`resources/pets/`](https://github.com/nsgo-dev/nsgo-pet/tree/main/resources/pets) into your app's `resources/pets/`, keeping its `NOTICE.md` and its license.
 
 Embed the packs' manifests and rules, and the engine plays their clips from your app's resources. Packs in a directory load with `pet.LoadDir(dir)` instead. A pack that fails to load is left out and named in the error:
 

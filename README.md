@@ -136,7 +136,7 @@ go tool nsgo test .        # the app's headless tests, which check every pet in 
 
 The tests of the Windows decoder run where libvpx loads: on macOS with Homebrew's (`brew install libvpx`), on Linux with the distribution's; elsewhere they are skipped.
 
-The website is in `website/` and its docs in `docs/public/`; with [Bun](https://bun.sh), `bun install && bun run dev` there serves them and `bun run build` builds them.
+The docs in `docs/public/` are published with the website at [nsgo.dev/pet](https://nsgo.dev/pet/) by [nsgo-website](https://github.com/nsgo-dev/nsgo-website).
 
 To release, move `CHANGELOG.md`'s `Unreleased` bullets under `## [<version>] - <date>`, set `version` in `nsgo.yaml` to the same version and push the tag `v<version>`. [The release workflow](.github/workflows/release.yml) builds, signs and publishes the installers with that section as the notes.
 

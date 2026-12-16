@@ -1,6 +1,8 @@
 ---
 title: 嵌入引擎
 description: 给你自己的 NSGo 应用加一只桌面宠物，放进你的布局，或放进它自己的窗口。
+group: 开发者
+order: 30
 ---
 
 nsgo-pet 背后的宠物引擎是一个 Go 模块，任何 [NSGo](https://github.com/nsgo-dev/nsgo) 应用都能导入：它包含宠物包格式、挑选动画的规则和播放动画的视图。它不带任何宠物，由你的应用自带宠物包，各包遵循各自的许可。
@@ -13,7 +15,7 @@ go get github.com/nsgo-dev/nsgo-pet/pet@main
 
 ## 准备宠物包
 
-一只宠物就是一个[宠物包](../packs/)：装着动画和规则的文件夹，不需要写代码。你可以自己做，也可以分发 [nsgo-pet 的宠物](../pets/)：把它的文件夹从 [`resources/pets/`](https://github.com/nsgo-dev/nsgo-pet/tree/main/resources/pets) 复制到你应用的 `resources/pets/`，保留它的 `NOTICE.md` 和许可证。
+一只宠物就是一个[宠物包](packs.md)：装着动画和规则的文件夹，不需要写代码。你可以自己做，也可以分发 [nsgo-pet 的宠物](pets.md)：把它的文件夹从 [`resources/pets/`](https://github.com/nsgo-dev/nsgo-pet/tree/main/resources/pets) 复制到你应用的 `resources/pets/`，保留它的 `NOTICE.md` 和许可证。
 
 嵌入宠物包的清单和规则，引擎会从应用资源播放它们的动画；放在目录里的宠物包则用 `pet.LoadDir(dir)` 加载。加载失败的包会被跳过，并在错误里写明：
 
