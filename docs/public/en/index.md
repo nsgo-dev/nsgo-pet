@@ -1,6 +1,8 @@
 ---
 title: Get started
 description: Install nsgo-pet on macOS or Linux and meet your first pet.
+group: Start
+order: 1
 ---
 
 nsgo-pet puts a small animated pet on your desktop. It floats above your other windows, on every Space and over full-screen apps, stays off the Dock and the taskbar, and lets your clicks through everywhere but its body.
@@ -22,7 +24,7 @@ On Linux, clips play through GStreamer's bad plugins (`gstreamer1.0-plugins-bad`
 2. Click her for a reaction, or drag her anywhere on the screen.
 3. Leave her be: she idles, plays something new every little while and now and then walks along the bottom of the screen.
 
-To switch pets, check for updates or quit, see [Using nsgo-pet](using/).
+To switch pets, check for updates or quit, see [Using nsgo-pet](using.md).
 
 ## Where it runs
 

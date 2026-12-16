@@ -1,6 +1,8 @@
 ---
 title: Using nsgo-pet
 description: What your pet does on its own, and what its menu lets you do.
+group: Start
+order: 10
 ---
 
 ## Living with your pet
@@ -25,7 +27,7 @@ The settings have two pages, in Chinese:
 | 宠物 | Shows every pet; click one to switch to it, and your choice is remembered next time |
 | 通用 | Checks for a new version now, and turns the anonymous usage statistics on or off |
 
-Every pet and the license it comes under is listed in [Pet licenses](../pets/).
+Every pet and the license it comes under is listed in [Pet licenses](pets.md).
 
 ## Updates
 

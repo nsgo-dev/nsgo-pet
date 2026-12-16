@@ -136,7 +136,7 @@ go tool nsgo test .        # the app's headless tests, which check every pet in 
 
 Windows 解码器的测试只在能加载 libvpx 的地方运行：macOS 上用 Homebrew 的（`brew install libvpx`），Linux 上用发行版的；其他情况下跳过。
 
-网站在 `website/`，文档在 `docs/public/`；装好 [Bun](https://bun.sh) 后，在那里运行 `bun install && bun run dev` 启动预览，`bun run build` 构建。
+`docs/public/` 中的文档由 [nsgo-website](https://github.com/nsgo-dev/nsgo-website) 随官网发布在 [nsgo.dev/pet](https://nsgo.dev/zh/pet/)。
 
 发布时，把 `CHANGELOG.md` 里 `Unreleased` 下的条目移到 `## [<版本>] - <日期>` 下，把 `nsgo.yaml` 的 `version` 设为同一版本，然后推送标签 `v<版本>`。[发布工作流](.github/workflows/release.yml) 会构建、签名并发布安装包，以该节作为发布说明。
 

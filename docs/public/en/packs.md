@@ -1,6 +1,8 @@
 ---
 title: Pet packs
 description: The folder of clips and rules that makes a pet, with no code.
+group: Developers
+order: 40
 ---
 
 A pack is a folder of clips and the rules that choose them, so a new pet for your app needs no code. Put each pack in a folder named after its ID, under your app's `resources/pets/` or the directory you load. [nsgo-pet's own packs](https://github.com/nsgo-dev/nsgo-pet/tree/main/resources/pets) are complete examples.
@@ -73,4 +75,4 @@ nsgo-pet's converters in [`tools/`](https://github.com/nsgo-dev/nsgo-pet/tree/ma
 
 ## Licensing
 
-Give each pack its license in `NOTICE.md` and `pet.json`'s `license`; the engine's MIT license covers no pack. An app that ships packs ships their licenses with them, and a pack under a non-commercial license, such as NSGo-chan's or Big Blue Fish's, makes the build that includes it non-commercial. Each of nsgo-pet's pets and its license is listed in [Pet licenses](../pets/).
+Give each pack its license in `NOTICE.md` and `pet.json`'s `license`; the engine's MIT license covers no pack. An app that ships packs ships their licenses with them, and a pack under a non-commercial license, such as NSGo-chan's or Big Blue Fish's, makes the build that includes it non-commercial. Each of nsgo-pet's pets and its license is listed in [Pet licenses](pets.md).

@@ -1,6 +1,8 @@
 ---
 title: 宠物包
 description: 构成一只宠物的动画和规则文件夹，不需要写代码。
+group: 开发者
+order: 40
 ---
 
 宠物包是一个文件夹，装着动画和挑选它们的规则，所以给你的应用新增一只宠物不需要写代码。每个宠物包放在以其 ID 命名的文件夹里，位于应用的 `resources/pets/` 或你加载的目录下。[nsgo-pet 自己的宠物包](https://github.com/nsgo-dev/nsgo-pet/tree/main/resources/pets)就是完整的示例。
@@ -73,4 +75,4 @@ nsgo-pet 在 [`tools/`](https://github.com/nsgo-dev/nsgo-pet/tree/main/tools) �
 
 ## 许可
 
-在 `NOTICE.md` 和 `pet.json` 的 `license` 里写明每个宠物包的许可证；引擎的 MIT 许可不覆盖任何宠物包。应用分发宠物包时要连同它们的许可证一起分发；包含非商用许可宠物包（例如 NSGo 酱或大蓝鱼）的构建也只能非商用。nsgo-pet 每只宠物及其许可见 [宠物许可](../pets/)。
+在 `NOTICE.md` 和 `pet.json` 的 `license` 里写明每个宠物包的许可证；引擎的 MIT 许可不覆盖任何宠物包。应用分发宠物包时要连同它们的许可证一起分发；包含非商用许可宠物包（例如 NSGo 酱或大蓝鱼）的构建也只能非商用。nsgo-pet 每只宠物及其许可见 [宠物许可](pets.md)。
