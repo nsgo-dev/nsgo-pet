@@ -31,7 +31,7 @@ order: 10
 
 ## 更新
 
-nsgo-pet 每天检查一次 [Releases](https://github.com/nsgo-dev/nsgo-pet/releases)，在设置的“通用”页点“检查”时也会检查。在 macOS 上会弹出更新窗口展示新版本；在 Linux 上会弹出提示，询问是否安装。
+nsgo-pet 每天检查一次 [Releases](https://github.com/nsgo-dev/nsgo-pet/releases)，在设置的“通用”页点“检查”时也会检查。发现新版本时，会弹出提示，询问是否安装。
 
 ## 遇到问题？
 

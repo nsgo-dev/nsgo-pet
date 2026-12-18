@@ -3,7 +3,7 @@ module nsgo-pet
 go 1.27.5
 
 require (
-	github.com/nsgo-dev/nsgo v0.6.0
+	github.com/nsgo-dev/nsgo v0.7.0
 	github.com/nsgo-dev/nsgo-pet/pet v0.0.0
 )
 
