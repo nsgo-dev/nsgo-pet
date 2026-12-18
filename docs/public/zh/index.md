@@ -1,6 +1,6 @@
 ---
 title: 入门
-description: 在 macOS 或 Linux 上安装 nsgo-pet，认识你的第一只宠物。
+description: 在 macOS、Windows 或 Linux 上安装 nsgo-pet，认识你的第一只宠物。
 group: 开始
 order: 1
 ---
@@ -12,6 +12,7 @@ nsgo-pet 会在你的桌面上放一只会动的小宠物。它浮在其他窗�
 | 系统 | 下载 |
 | --- | --- |
 | macOS | 磁盘映像（`.dmg`） |
+| Windows | 安装程序（`-setup.exe`） |
 | Linux | Debian 包、Arch 包或 AppImage |
 
 它们都在 [Releases 页面](https://github.com/nsgo-dev/nsgo-pet/releases)。
@@ -32,4 +33,4 @@ nsgo-pet 会在你的桌面上放一只会动的小宠物。它浮在其他窗�
 | --- | --- |
 | macOS | 可用。 |
 | Linux | 可用。在 X11 上宠物浮于其他窗口之上；在 Wayland 上既无法浮于顶层，也无法移动自己的窗口。 |
-| Windows | 暂不支持：NSGo 的 Windows 播放器还不能播放透明背景的动画。 |
+| Windows | 可在 x64 上运行。 |

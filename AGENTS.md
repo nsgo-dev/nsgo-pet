@@ -25,7 +25,9 @@ Run both test suites from the README's [Development](README.md#development) sect
 - Avoid secondary labels and descriptions that restate a heading or value; let the layout explain.
 - Write only what code and comments cannot show: purpose, boundaries and reasons, not names, fields, defaults or step-by-step behavior.
 - Keep each document within its budget; check its size after editing it and trim it before handing off when it is over.
-- Record completed user-visible outcomes as one-clause `Unreleased` bullets with references crediting each pull request's author, such as `(#12 by @alice)`, ordered by type and merging related ones. Before the first release, write `Unreleased` as the first version's notes.
+- Record completed user-visible outcomes as one-sentence bullets (≤120 characters, no internals) crediting each pull request's author, such as `(#12 by @alice)`, in a fragment under `changelog.d/`, never directly in `CHANGELOG.md`. Extend an existing fragment for related work.
+- At release time, rewrite `CHANGELOG.md` from `changelog.d/` as the new version's only section and delete the fragments.
+- Track planned work in GitHub Issues, never in a roadmap file.
 - Repair documents you touch instead of only appending to them.
-- Keep `README.md` and `README.zh-CN.md` equivalent; everything else, including code comments, is English.
+- Keep `README.md` and `docs/readme/README.zh-CN.md` equivalent, and the guides in `docs/public/en` and `docs/public/zh`; everything else, including code comments, is English.
 - Keep documentation on the code branch and reconcile it during merges.
