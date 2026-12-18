@@ -14,18 +14,18 @@ import (
 	"github.com/nsgo-dev/nspet/pet"
 )
 
-// The app counts its use in the website's Umami, as pages under /app/ of
-// the site's host: a pageview as it starts and whenever the user chooses
-// another pet, tagged "app" as the site's own pages are "website". An
-// install carries a random ID kept in the storage, so that one install is
-// one visitor. Only builds of nsgo build report: nsgo dev, nsgo test and
-// plain go builds send nothing. The user turns it off in the settings.
+// The app counts its use in the unified nsgo.dev Umami site, as pages under
+// /pet/app/ of nsgo.dev: a pageview as it starts and whenever the user chooses
+// another pet, tagged "pet-app". An install carries a random ID kept in the
+// storage, so that one install is one visitor. Only builds of nsgo build
+// report: nsgo dev, nsgo test and plain go builds send nothing. The user turns
+// it off in the settings.
 const (
 	statsURL     = "https://umami.oneo.me/api/send"
-	statsWebsite = "28bf766f-61e5-4b0a-9dc3-9b5d2d33c8a4"
-	statsHost    = "pet.nsgo.dev"
-	statsPath    = "/app/"
-	statsTag     = "app"
+	statsWebsite = "e8174058-eb31-40f8-bf9c-4ddc9ca5f4ac"
+	statsHost    = "nsgo.dev"
+	statsPath    = "/pet/app/"
+	statsTag     = "pet-app"
 )
 
 // installKey is the storage key of the install's ID.
