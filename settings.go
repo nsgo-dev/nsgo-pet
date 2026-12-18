@@ -1,11 +1,11 @@
 package main
 
 import (
-	"github.com/nsgo-dev/nsgo-pet/pet"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/updater"
+	"github.com/nsgo-dev/nspet/pet"
 )
 
 // Prefs are what the settings show and change, the app's state.

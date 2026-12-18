@@ -15,7 +15,7 @@ nsgo-pet puts a small animated pet on your desktop. It floats above your other w
 | Windows | The installer (`-setup.exe`) |
 | Linux | The Debian package, the Arch package or the AppImage |
 
-All of them are on the [releases page](https://github.com/nsgo-dev/nsgo-pet/releases).
+All of them are on the [releases page](https://github.com/nsgo-dev/nspet/releases).
 
 On Linux, clips play through GStreamer's bad plugins (`gstreamer1.0-plugins-bad`). The Debian and Arch packages install them for you; with the AppImage, install them from your distribution.
 

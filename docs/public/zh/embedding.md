@@ -10,12 +10,12 @@ nsgo-pet 背后的宠物引擎是一个 Go 模块，任何 [NSGo](https://github
 ## 添加模块
 
 ```sh
-go get github.com/nsgo-dev/nsgo-pet/pet@main
+go get github.com/nsgo-dev/nspet/pet@main
 ```
 
 ## 准备宠物包
 
-一只宠物就是一个[宠物包](packs.md)：装着动画和规则的文件夹，不需要写代码。你可以自己做，也可以分发 [nsgo-pet 的宠物](pets.md)：把它的文件夹从 [`resources/pets/`](https://github.com/nsgo-dev/nsgo-pet/tree/main/resources/pets) 复制到你应用的 `resources/pets/`，保留它的 `NOTICE.md` 和许可证。
+一只宠物就是一个[宠物包](packs.md)：装着动画和规则的文件夹，不需要写代码。你可以自己做，也可以分发 [nsgo-pet 的宠物](pets.md)：把它的文件夹从 [`resources/pets/`](https://github.com/nsgo-dev/nspet/tree/main/resources/pets) 复制到你应用的 `resources/pets/`，保留它的 `NOTICE.md` 和许可证。
 
 嵌入宠物包的清单和规则，引擎会从应用资源播放它们的动画；放在目录里的宠物包则用 `pet.LoadDir(dir)` 加载。加载失败的包会被跳过，并在错误里写明：
 
@@ -29,7 +29,7 @@ func loadPacks() ([]*pet.Pack, error) {
 }
 ```
 
-Windows 上 NSGo 的播放器拒绝带透明通道的动画，引擎会用 libvpx 自己解码 WebM 动画，而 libvpx 由你的应用分发：把 nsgo-pet 的 [`resources/windows/`](https://github.com/nsgo-dev/nsgo-pet/tree/main/resources/windows) 里的 `libvpx-1.dll` 和 `libwinpthread-1.dll` 连同它们的许可复制到你的应用的 `resources/windows/`。
+Windows 上 NSGo 的播放器拒绝带透明通道的动画，引擎会用 libvpx 自己解码 WebM 动画，而 libvpx 由你的应用分发：把 nsgo-pet 的 [`resources/windows/`](https://github.com/nsgo-dev/nspet/tree/main/resources/windows) 里的 `libvpx-1.dll` 和 `libwinpthread-1.dll` 连同它们的许可复制到你的应用的 `resources/windows/`。
 
 ## 展示宠物
 

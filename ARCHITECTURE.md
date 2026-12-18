@@ -6,7 +6,7 @@ nsgo-pet is two things in one repository: the pet engine, a Go module any NSGo a
 
 | Path | Responsibility |
 | --- | --- |
-| `pet/` | The engine, module `github.com/nsgo-dev/nsgo-pet/pet`: loading packs, choosing clips, the view and the pet's window behavior |
+| `pet/` | The engine, module `github.com/nsgo-dev/nspet/pet`: loading packs, choosing clips, the view and the pet's window behavior |
 | `pet/testdata/pets/` | Fixture packs of JSON alone, so the engine tests without clips |
 | `app.go`, `settings.go`, `pets.go`, `stats.go` | The app: the main window, tray, settings window, saved choices, the embedded manifests and the usage statistics |
 | `resources/pets/` | The app's pets, their clips and notices; never part of the engine |
