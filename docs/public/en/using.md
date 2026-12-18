@@ -31,7 +31,7 @@ Every pet and the license it comes under is listed in [Pet licenses](pets.md).
 
 ## Updates
 
-nsgo-pet checks the [releases](https://github.com/nsgo-dev/nsgo-pet/releases) once a day and whenever you press 检查 on the settings' 通用 page. On macOS an update window shows the new version; on Linux an alert offers to install it.
+nsgo-pet checks the [releases](https://github.com/nsgo-dev/nsgo-pet/releases) once a day and whenever you press 检查 on the settings' 通用 page. When it finds a new version, an alert offers to install it.
 
 ## Something's wrong?
 

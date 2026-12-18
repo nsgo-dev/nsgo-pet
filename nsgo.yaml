@@ -32,7 +32,7 @@ build:
   # Desktop only, the targets the release publishes.
   targets: [macos_arm64, macos_x64, linux_x64, linux_arm64, windows_x64]
 
-# The repository whose latest release holds the appcasts installed pets read.
+# The repository whose latest release holds the update manifest and appcasts installed pets read.
 release:
   github: nsgo-dev/nsgo-pet
 

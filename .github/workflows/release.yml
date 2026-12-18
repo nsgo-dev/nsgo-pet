@@ -6,7 +6,7 @@ name: Release
 #
 # Signing takes the organization's secrets: MACOS_CERTIFICATE, the Developer ID Application certificate and its key as a base64 PKCS#12, MACOS_CERTIFICATE_PASSWORD, and the App Store Connect API key that notarizes, APPSTORE_API_KEY_P8 (base64), APPSTORE_API_KEY_ID and APPSTORE_API_ISSUER_ID, which nsgo build reads as NSGO_NOTARY_KEY, NSGO_NOTARY_KEY_ID and NSGO_NOTARY_ISSUER. The identity is the organization's MACOS_SIGNING_IDENTITY variable. A pull request from a fork gets no secrets, so its macOS packages are signed ad hoc.
 #
-# Updates: NSGO_UPDATES_KEY, the secret key of nsgo.yaml's updates.key that nsgo keygen printed, signs the installers and their appcasts. Without it the release has no macOS appcast, and Linux apps open the release's page instead of installing, so a tag requires it. Installed pets read the appcasts of the latest release, so every release carries one for each target.
+# Updates: NSGO_UPDATES_KEY, the secret key of nsgo.yaml's updates.key that nsgo keygen printed, signs the installers, the release manifest nsgo-update.yaml and the appcasts. Pets built with NSGo 0.7 read the manifest of the latest release, those built with 0.6 its appcasts, so every release carries both. Each row's build writes a manifest of its own targets, which publish merges into one and signs again; without the key no pet could install the release, so a tag requires it.
 on:
   push:
     tags: ["v*"]
@@ -86,7 +86,7 @@ jobs:
           restore-keys: |
             release-go-${{ runner.os }}-${{ runner.arch }}-${{ matrix.name }}-${{ hashFiles('go.sum', 'pet/go.sum') }}-
             release-go-${{ runner.os }}-${{ runner.arch }}-${{ matrix.name }}-
-      # The prebuilt nsgo of the release go.mod pins, so a release does not compile nsgo first as go tool nsgo does, on a Go cache that a tag's run never has; a pin with no prebuilt release installs the latest one, which runs the module's own nsgo instead. fetch downloads the archives nsgo build packages for the row's targets, Sparkle, WinSparkle and the AppImage runtimes, into NSGO_DOWNLOADS_DIR and checks their pins before the build.
+      # The prebuilt nsgo of the release go.mod pins, so a release does not compile nsgo first as go tool nsgo does, on a Go cache that a tag's run never has; a pin with no prebuilt release installs the latest one, which runs the module's own nsgo instead. fetch downloads the archives nsgo build packages for the row's targets, such as the AppImage runtimes, into NSGO_DOWNLOADS_DIR and checks their pins before the build.
       - uses: nsgo-dev/setup-nsgo@ddce1d3a5acf5f0a1ffafc32eb36d737a7260f4f # v1.0.2
         with:
           version: go.mod
@@ -173,13 +173,14 @@ jobs:
             xcrun stapler validate "${dmgs[0]}"
             spctl --assess --type open --context context:primary-signature --verbose=2 "${dmgs[0]}"
           done
-      # The files of nsgo build's releases folder: each target's installers and appcast with their .sha256, and from the Linux row the install scripts. Every installer the row's targets should make must be there, once, and on a tag every appcast, signed.
+      # The files of nsgo build's releases folder: each target's installers and appcast with their .sha256, the row's update manifest, renamed for the row so publish can merge them, and from the Linux row the install scripts. Every installer the row's targets should make must be there, once, and on a tag every appcast, signed, and the manifest.
       - name: Collect the packages
         env:
           TARGETS: ${{ matrix.targets }}
           INSTALLERS: ${{ matrix.installers }}
           SCRIPTS: ${{ matrix.scripts && 'true' || '' }}
           TAGGED: ${{ startsWith(github.ref, 'refs/tags/') }}
+          ROW: ${{ matrix.name }}
         run: |
           cd "$RUNNER_TEMP/packages/releases"
           shopt -s nullglob
@@ -198,6 +199,14 @@ jobs:
               exit 1
             fi
           done
+          if [ "$TAGGED" = true ] && [ ! -f nsgo-update.yaml ]; then
+            echo "::error::nsgo build made no nsgo-update.yaml"
+            exit 1
+          fi
+          if [ -f nsgo-update.yaml ]; then
+            mv nsgo-update.yaml "nsgo-update-$ROW.yaml"
+            rm -f nsgo-update.yaml.sha256
+          fi
           if [ -n "$SCRIPTS" ] && { [ ! -f install.sh ] || [ ! -f install.ps1 ]; }; then
             echo "::error::nsgo build made no install.sh or install.ps1"
             exit 1
@@ -258,7 +267,19 @@ jobs:
               exit 1
             fi
           done
-      # CHANGELOG.md's notes come first, GitHub's list of pull requests after them. The release is marked latest, whose appcasts installed pets read.
+      # The prebuilt nsgo of go.mod, to merge the rows' manifests into the release's one, signed with the updates key. Only this step sees the key, and the token stays with the next.
+      - uses: nsgo-dev/setup-nsgo@ddce1d3a5acf5f0a1ffafc32eb36d737a7260f4f # v1.0.2
+        with:
+          version: go.mod
+      - name: Merge the update manifests
+        working-directory: ${{ runner.temp }}/packages
+        env:
+          NSGO_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY }}
+        run: |
+          nsgo sign updates -o nsgo-update.yaml nsgo-update-*.yaml
+          rm nsgo-update-*.yaml
+          sha256sum nsgo-update.yaml > nsgo-update.yaml.sha256
+      # CHANGELOG.md's notes come first, GitHub's list of pull requests after them. The release is marked latest, whose manifest and appcasts installed pets read.
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
