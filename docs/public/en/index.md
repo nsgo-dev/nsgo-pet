@@ -1,6 +1,6 @@
 ---
 title: Get started
-description: Install nsgo-pet on macOS or Linux and meet your first pet.
+description: Install nsgo-pet on macOS, Windows or Linux and meet your first pet.
 group: Start
 order: 1
 ---
@@ -12,6 +12,7 @@ nsgo-pet puts a small animated pet on your desktop. It floats above your other w
 | System | Download |
 | --- | --- |
 | macOS | The disk image (`.dmg`) |
+| Windows | The installer (`-setup.exe`) |
 | Linux | The Debian package, the Arch package or the AppImage |
 
 All of them are on the [releases page](https://github.com/nsgo-dev/nsgo-pet/releases).
@@ -32,4 +33,4 @@ To switch pets, check for updates or quit, see [Using nsgo-pet](using.md).
 | --- | --- |
 | macOS | Runs. |
 | Linux | Runs. On X11 the pet floats above other windows; on Wayland it can neither float nor move its own window. |
-| Windows | Not yet: NSGo's Windows player cannot play clips with a transparent background. |
+| Windows | Runs on x64. |

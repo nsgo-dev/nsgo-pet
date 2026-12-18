@@ -6,18 +6,16 @@
 
 <p align="center">
   <strong>English</strong> |
-  <a href="README.zh-CN.md">简体中文</a>
+  <a href="docs/readme/README.zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/oneo-me"><img alt="GitHub" src="https://img.shields.io/badge/GitHub-oneo--me-181717?logo=github&logoColor=white"></a>
-  <a href="https://oneo.me"><img alt="Blog" src="https://img.shields.io/badge/Blog-oneo.me-0969da"></a>
-  <a href="https://x.com/oneo666"><img alt="X" src="https://img.shields.io/badge/X-%40oneo666-000000?logo=x&logoColor=white"></a>
-  <a href="https://github.com/sponsors/oneo-me"><img alt="GitHub Sponsors" src="https://img.shields.io/badge/GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white"></a>
+  <a href="https://nsgo.dev"><img alt="Website" src="https://img.shields.io/badge/Website-nsgo.dev-0969da"></a>
+  <a href="https://nsgo.dev/sponsors/"><img alt="Sponsors" src="https://img.shields.io/badge/Sponsors-nsgo.dev-ea4aaa?logo=githubsponsors&logoColor=white"></a>
 </p>
 
 <p align="center">
-  A desktop pet for macOS and Linux built with <a href="https://github.com/nsgo-dev/nsgo">NSGo</a>, and the pet engine behind it, which other NSGo apps can embed.
+  A desktop pet for macOS, Windows and Linux built with <a href="https://github.com/nsgo-dev/nsgo">NSGo</a>, and the pet engine behind it, which other NSGo apps can embed.
 </p>
 
 <p align="center">
@@ -35,7 +33,7 @@
 
 ## Install
 
-Download the disk image for macOS, or the Debian package, Arch package or AppImage for Linux, from the [releases](https://github.com/nsgo-dev/nsgo-pet/releases).
+Download the disk image for macOS, the installer for Windows x64, or the Debian package, Arch package or AppImage for Linux, from the [releases](https://github.com/nsgo-dev/nsgo-pet/releases).
 
 Linux needs GStreamer's bad plugins (`gstreamer1.0-plugins-bad`) to play clips with alpha; the Debian and Arch packages depend on them.
 
@@ -138,9 +136,9 @@ The tests of the Windows decoder run where libvpx loads: on macOS with Homebrew'
 
 The docs in `docs/public/` are published with the website at [nsgo.dev/pet](https://nsgo.dev/pet/) by [nsgo-website](https://github.com/nsgo-dev/nsgo-website).
 
-To release, move `CHANGELOG.md`'s `Unreleased` bullets under `## [<version>] - <date>`, set `version` in `nsgo.yaml` to the same version and push the tag `v<version>`. [The release workflow](.github/workflows/release.yml) builds, signs and publishes the installers with that section as the notes.
+Each change users notice adds a fragment to [`changelog.d/`](changelog.d/README.md). To release, rewrite `CHANGELOG.md` as `## [<version>] - <date>` from the fragments and delete them, set `version` in `nsgo.yaml` to the same version and push the tag `v<version>`. [The release workflow](.github/workflows/release.yml) builds, signs and publishes the installers with that section as the notes.
 
-Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing code, and [AGENTS.md](AGENTS.md) for how Agents work here. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing code, and [AGENTS.md](AGENTS.md) for how Agents work here. The latest release is described in [CHANGELOG.md](CHANGELOG.md), older ones on [GitHub Releases](https://github.com/nsgo-dev/nsgo-pet/releases).
 
 ## License
 
