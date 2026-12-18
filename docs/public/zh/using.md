@@ -31,7 +31,7 @@ order: 10
 
 ## 更新
 
-nsgo-pet 每天检查一次 [Releases](https://github.com/nsgo-dev/nsgo-pet/releases)，在设置的“通用”页点“检查”时也会检查。发现新版本时，会弹出提示，询问是否安装。
+nsgo-pet 每天检查一次 [Releases](https://github.com/nsgo-dev/nspet/releases)，在设置的“通用”页点“检查”时也会检查。发现新版本时，会弹出提示，询问是否安装。
 
 ## 遇到问题？
 
@@ -41,4 +41,4 @@ nsgo-pet 每天检查一次 [Releases](https://github.com/nsgo-dev/nsgo-pet/rele
 | 在 Linux 上宠物没有动画 | 安装 GStreamer 的 bad 插件 `gstreamer1.0-plugins-bad`。 |
 | 找不到宠物了 | 在设置里选一只宠物，或重启 nsgo-pet：宠物会从屏幕右下角出现。 |
 
-其他问题请 [提交 Issue](https://github.com/nsgo-dev/nsgo-pet/issues)。
+其他问题请 [提交 Issue](https://github.com/nsgo-dev/nspet/issues)。

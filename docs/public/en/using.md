@@ -31,7 +31,7 @@ Every pet and the license it comes under is listed in [Pet licenses](pets.md).
 
 ## Updates
 
-nsgo-pet checks the [releases](https://github.com/nsgo-dev/nsgo-pet/releases) once a day and whenever you press 检查 on the settings' 通用 page. When it finds a new version, an alert offers to install it.
+nsgo-pet checks the [releases](https://github.com/nsgo-dev/nspet/releases) once a day and whenever you press 检查 on the settings' 通用 page. When it finds a new version, an alert offers to install it.
 
 ## Something's wrong?
 
@@ -41,4 +41,4 @@ nsgo-pet checks the [releases](https://github.com/nsgo-dev/nsgo-pet/releases) on
 | The pet shows no animation on Linux | Install GStreamer's bad plugins, `gstreamer1.0-plugins-bad`. |
 | The pet is out of sight | Choose a pet in 设置, or restart nsgo-pet: a pet starts in the bottom right corner. |
 
-Anything else, [open an issue](https://github.com/nsgo-dev/nsgo-pet/issues).
+Anything else, [open an issue](https://github.com/nsgo-dev/nspet/issues).

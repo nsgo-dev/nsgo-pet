@@ -1,4 +1,4 @@
-module github.com/nsgo-dev/nsgo-pet/pet
+module github.com/nsgo-dev/nspet/pet
 
 go 1.27.5
 

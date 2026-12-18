@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/nsgo-dev/nsgo v0.7.0
-	github.com/nsgo-dev/nsgo-pet/pet v0.0.0
+	github.com/nsgo-dev/nspet/pet v0.0.0
 )
 
 require (
@@ -45,4 +45,4 @@ require (
 
 tool github.com/nsgo-dev/nsgo/cmd/nsgo
 
-replace github.com/nsgo-dev/nsgo-pet/pet => ./pet
+replace github.com/nsgo-dev/nspet/pet => ./pet

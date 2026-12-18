@@ -33,7 +33,7 @@
 
 ## 安装
 
-从 [发布页](https://github.com/nsgo-dev/nsgo-pet/releases) 下载 macOS 的磁盘映像、Windows x64 的安装程序，或 Linux 的 Debian 包、Arch 包或 AppImage。
+从 [发布页](https://github.com/nsgo-dev/nspet/releases) 下载 macOS 的磁盘映像、Windows x64 的安装程序，或 Linux 的 Debian 包、Arch 包或 AppImage。
 
 Linux 播放带透明通道的动画需要 GStreamer 的 bad 插件（`gstreamer1.0-plugins-bad`），Debian 包和 Arch 包已依赖它。
 
@@ -47,10 +47,10 @@ Linux 播放带透明通道的动画需要 GStreamer 的 bad 插件（`gstreamer
 
 ## 嵌入宠物引擎
 
-引擎是 Go 模块 `github.com/nsgo-dev/nsgo-pet/pet`：包含宠物包格式、动画规则和播放它们的视图。它不带任何宠物和素材，由你的应用自带宠物包，各包遵循各自的许可。
+引擎是 Go 模块 `github.com/nsgo-dev/nspet/pet`：包含宠物包格式、动画规则和播放它们的视图。它不带任何宠物和素材，由你的应用自带宠物包，各包遵循各自的许可。
 
 ```sh
-go get github.com/nsgo-dev/nsgo-pet/pet@main
+go get github.com/nsgo-dev/nspet/pet@main
 ```
 
 从目录加载宠物包，或用 `pet.Load(fsys, "asset:pets")` 从应用资源加载。加载失败的包会被跳过，并在错误里写明：
@@ -138,7 +138,7 @@ Windows 解码器的测试只在能加载 libvpx 的地方运行：macOS 上用 
 
 每个用户能察觉的变更都在 [`changelog.d/`](../../changelog.d/README.md) 里加一个片段。发布时，用这些片段把 `CHANGELOG.md` 重写为 `## [<版本>] - <日期>` 并删除片段，把 `nsgo.yaml` 的 `version` 设为同一版本，然后推送标签 `v<版本>`。[发布工作流](../../.github/workflows/release.yml) 会构建、签名并发布安装包，以该节作为发布说明。
 
-修改代码前请先读 [ARCHITECTURE.md](../../ARCHITECTURE.md)，Agent 的协作方式见 [AGENTS.md](../../AGENTS.md)。最新版本的变更见 [CHANGELOG.md](../../CHANGELOG.md)，更早的版本见 [GitHub Releases](https://github.com/nsgo-dev/nsgo-pet/releases)。
+修改代码前请先读 [ARCHITECTURE.md](../../ARCHITECTURE.md)，Agent 的协作方式见 [AGENTS.md](../../AGENTS.md)。最新版本的变更见 [CHANGELOG.md](../../CHANGELOG.md)，更早的版本见 [GitHub Releases](https://github.com/nsgo-dev/nspet/releases)。
 
 ## 许可证
 

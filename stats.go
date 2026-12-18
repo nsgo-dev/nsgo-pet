@@ -10,8 +10,8 @@ import (
 	neturl "net/url"
 	"time"
 
-	"github.com/nsgo-dev/nsgo-pet/pet"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nspet/pet"
 )
 
 // The app counts its use in the website's Umami, as pages under /app/ of

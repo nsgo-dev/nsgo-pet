@@ -5,7 +5,7 @@ group: 开发者
 order: 40
 ---
 
-宠物包是一个文件夹，装着动画和挑选它们的规则，所以给你的应用新增一只宠物不需要写代码。每个宠物包放在以其 ID 命名的文件夹里，位于应用的 `resources/pets/` 或你加载的目录下。[nsgo-pet 自己的宠物包](https://github.com/nsgo-dev/nsgo-pet/tree/main/resources/pets)就是完整的示例。
+宠物包是一个文件夹，装着动画和挑选它们的规则，所以给你的应用新增一只宠物不需要写代码。每个宠物包放在以其 ID 命名的文件夹里，位于应用的 `resources/pets/` 或你加载的目录下。[nsgo-pet 自己的宠物包](https://github.com/nsgo-dev/nspet/tree/main/resources/pets)就是完整的示例。
 
 ## 结构
 
@@ -66,7 +66,7 @@ ffmpeg -framerate 24 -i frames/%04d.png -c:v libvpx-vp9 -pix_fmt yuva420p -b:v 0
 ffmpeg -c:v libvpx-vp9 -i webm/idle.webm -an -c:v hevc_videotoolbox -alpha_quality 0.75 -q:v 60 -tag:v hvc1 -pix_fmt bgra mov/idle.mov
 ```
 
-nsgo-pet 在 [`tools/`](https://github.com/nsgo-dev/nsgo-pet/tree/main/tools) 里的转换器会写出整个宠物包，包括两种格式的动画和两个 JSON 文件；在 nsgo-pet 的克隆里运行它们，参数见 `go run ./tools/<工具> -h`。
+nsgo-pet 在 [`tools/`](https://github.com/nsgo-dev/nspet/tree/main/tools) 里的转换器会写出整个宠物包，包括两种格式的动画和两个 JSON 文件；在 nsgo-pet 的克隆里运行它们，参数见 `go run ./tools/<工具> -h`。
 
 | 工具 | 输入 |
 | --- | --- |

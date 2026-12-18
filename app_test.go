@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/nsgo-pet/pet"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	"github.com/nsgo-dev/nspet/pet"
 )
 
 // TestMain gives the platform the main thread under nsgo test -target.
@@ -251,7 +251,7 @@ func TestSettingsCheckForUpdates(t *testing.T) {
 		return Settings(cx, prefs(t, cx, core.NewSignal(cx, "nsgo-chan"), core.NewSignal(cx, true)))
 	}, macOS)
 	app.Update = func(bool) core.UpdateCheck {
-		return core.UpdateCheck{App: "nsgo-pet", Current: "0.1.0", Version: "0.2.0", URL: "https://github.com/nsgo-dev/nsgo-pet/releases/tag/v0.2.0"}
+		return core.UpdateCheck{App: "nsgo-pet", Current: "0.1.0", Version: "0.2.0", URL: "https://github.com/nsgo-dev/nspet/releases/tag/v0.2.0"}
 	}
 	app.Press("id:page-通用")
 	app.Press("id:update")

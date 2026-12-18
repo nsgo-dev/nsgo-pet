@@ -33,7 +33,7 @@
 
 ## Install
 
-Download the disk image for macOS, the installer for Windows x64, or the Debian package, Arch package or AppImage for Linux, from the [releases](https://github.com/nsgo-dev/nsgo-pet/releases).
+Download the disk image for macOS, the installer for Windows x64, or the Debian package, Arch package or AppImage for Linux, from the [releases](https://github.com/nsgo-dev/nspet/releases).
 
 Linux needs GStreamer's bad plugins (`gstreamer1.0-plugins-bad`) to play clips with alpha; the Debian and Arch packages depend on them.
 
@@ -47,10 +47,10 @@ Released builds send an anonymous pageview to [Umami](https://umami.is) as they 
 
 ## Embedding the pet engine
 
-The engine is the Go module `github.com/nsgo-dev/nsgo-pet/pet`: the pack format, the clip rules and the view that plays them. It ships no pets and no assets; your app brings its own packs, each under its own license.
+The engine is the Go module `github.com/nsgo-dev/nspet/pet`: the pack format, the clip rules and the view that plays them. It ships no pets and no assets; your app brings its own packs, each under its own license.
 
 ```sh
-go get github.com/nsgo-dev/nsgo-pet/pet@main
+go get github.com/nsgo-dev/nspet/pet@main
 ```
 
 Load packs from a directory, or from your app's resources with `pet.Load(fsys, "asset:pets")`. A pack that fails to load is left out and named in the error:
@@ -138,7 +138,7 @@ The docs in `docs/public/` are published with the website at [nsgo.dev/pet](http
 
 Each change users notice adds a fragment to [`changelog.d/`](changelog.d/README.md). To release, rewrite `CHANGELOG.md` as `## [<version>] - <date>` from the fragments and delete them, set `version` in `nsgo.yaml` to the same version and push the tag `v<version>`. [The release workflow](.github/workflows/release.yml) builds, signs and publishes the installers with that section as the notes.
 
-Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing code, and [AGENTS.md](AGENTS.md) for how Agents work here. The latest release is described in [CHANGELOG.md](CHANGELOG.md), older ones on [GitHub Releases](https://github.com/nsgo-dev/nsgo-pet/releases).
+Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing code, and [AGENTS.md](AGENTS.md) for how Agents work here. The latest release is described in [CHANGELOG.md](CHANGELOG.md), older ones on [GitHub Releases](https://github.com/nsgo-dev/nspet/releases).
 
 ## License
 

@@ -6,9 +6,9 @@ import (
 	"log"
 
 	"github.com/nsgo-dev/nsgo"
-	"github.com/nsgo-dev/nsgo-pet/pet"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nspet/pet"
 )
 
 func main() {

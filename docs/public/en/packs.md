@@ -5,7 +5,7 @@ group: Developers
 order: 40
 ---
 
-A pack is a folder of clips and the rules that choose them, so a new pet for your app needs no code. Put each pack in a folder named after its ID, under your app's `resources/pets/` or the directory you load. [nsgo-pet's own packs](https://github.com/nsgo-dev/nsgo-pet/tree/main/resources/pets) are complete examples.
+A pack is a folder of clips and the rules that choose them, so a new pet for your app needs no code. Put each pack in a folder named after its ID, under your app's `resources/pets/` or the directory you load. [nsgo-pet's own packs](https://github.com/nsgo-dev/nspet/tree/main/resources/pets) are complete examples.
 
 ## Layout
 
@@ -66,7 +66,7 @@ ffmpeg -framerate 24 -i frames/%04d.png -c:v libvpx-vp9 -pix_fmt yuva420p -b:v 0
 ffmpeg -c:v libvpx-vp9 -i webm/idle.webm -an -c:v hevc_videotoolbox -alpha_quality 0.75 -q:v 60 -tag:v hvc1 -pix_fmt bgra mov/idle.mov
 ```
 
-nsgo-pet's converters in [`tools/`](https://github.com/nsgo-dev/nsgo-pet/tree/main/tools) write a whole pack, both clip forms and both JSON files; run them from a clone of nsgo-pet, with `go run ./tools/<tool> -h` for their flags.
+nsgo-pet's converters in [`tools/`](https://github.com/nsgo-dev/nspet/tree/main/tools) write a whole pack, both clip forms and both JSON files; run them from a clone of nsgo-pet, with `go run ./tools/<tool> -h` for their flags.
 
 | Tool | Input |
 | --- | --- |

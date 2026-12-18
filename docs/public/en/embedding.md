@@ -10,12 +10,12 @@ The pet engine behind nsgo-pet is a Go module any [NSGo](https://github.com/nsgo
 ## Add the module
 
 ```sh
-go get github.com/nsgo-dev/nsgo-pet/pet@main
+go get github.com/nsgo-dev/nspet/pet@main
 ```
 
 ## Bring a pack
 
-A pet is a [pack](packs.md): a folder of clips and rules, with no code. Make your own, or ship one of [nsgo-pet's pets](pets.md) by copying its folder from [`resources/pets/`](https://github.com/nsgo-dev/nsgo-pet/tree/main/resources/pets) into your app's `resources/pets/`, keeping its `NOTICE.md` and its license.
+A pet is a [pack](packs.md): a folder of clips and rules, with no code. Make your own, or ship one of [nsgo-pet's pets](pets.md) by copying its folder from [`resources/pets/`](https://github.com/nsgo-dev/nspet/tree/main/resources/pets) into your app's `resources/pets/`, keeping its `NOTICE.md` and its license.
 
 Embed the packs' manifests and rules, and the engine plays their clips from your app's resources. Packs in a directory load with `pet.LoadDir(dir)` instead. A pack that fails to load is left out and named in the error:
 
@@ -29,7 +29,7 @@ func loadPacks() ([]*pet.Pack, error) {
 }
 ```
 
-On Windows, whose NSGo player refuses clips with alpha, the engine decodes the WebM clips itself with libvpx, which your app ships: copy `libvpx-1.dll` and `libwinpthread-1.dll` from nsgo-pet's [`resources/windows/`](https://github.com/nsgo-dev/nsgo-pet/tree/main/resources/windows) into your app's `resources/windows/`, with their licenses.
+On Windows, whose NSGo player refuses clips with alpha, the engine decodes the WebM clips itself with libvpx, which your app ships: copy `libvpx-1.dll` and `libwinpthread-1.dll` from nsgo-pet's [`resources/windows/`](https://github.com/nsgo-dev/nspet/tree/main/resources/windows) into your app's `resources/windows/`, with their licenses.
 
 ## Show a pet
 
