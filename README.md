@@ -140,6 +140,10 @@ Each change users notice adds a fragment to [`changelog.d/`](changelog.d/README.
 
 Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing code, and [AGENTS.md](AGENTS.md) for how Agents work here. The latest release is described in [CHANGELOG.md](CHANGELOG.md), older ones on [GitHub Releases](https://github.com/nsgo-dev/nspet/releases).
 
+## Sponsors
+
+<a href="https://blacksmith.sh"><img src=".github/sponsors/blacksmith-powered-wob.png" alt="CI powered by Blacksmith" width="300"></a>
+
 ## License
 
 The code, the app and the engine, is MIT, Copyright (c) 2026 nsgo-dev: see [LICENSE](LICENSE). Each pet keeps its own license, listed under [Pets](#pets) and in its `NOTICE.md`. NSGo-chan's art is CC BY-NC 4.0 and Big Blue Fish's character CC BY-NC-SA 4.0, so a build that includes either may not be used commercially. The libvpx and winpthreads libraries in `resources/windows` keep theirs, BSD-3-Clause and MIT, in [its NOTICE](resources/windows/NOTICE.md).
