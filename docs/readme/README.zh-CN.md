@@ -140,6 +140,10 @@ Windows 解码器的测试只在能加载 libvpx 的地方运行：macOS 上用 
 
 修改代码前请先读 [ARCHITECTURE.md](../../ARCHITECTURE.md)，Agent 的协作方式见 [AGENTS.md](../../AGENTS.md)。最新版本的变更见 [CHANGELOG.md](../../CHANGELOG.md)，更早的版本见 [GitHub Releases](https://github.com/nsgo-dev/nspet/releases)。
 
+## 赞助
+
+<a href="https://blacksmith.sh"><img src="../../.github/sponsors/blacksmith-powered-wob.png" alt="CI powered by Blacksmith" width="300"></a>
+
 ## 许可证
 
 代码（应用和引擎）采用 MIT 许可，Copyright (c) 2026 nsgo-dev，见 [LICENSE](../../LICENSE)。每只宠物保留各自的许可，列在 [宠物](#宠物) 和各自的 `NOTICE.md` 中。NSGo 酱的美术采用 CC BY-NC 4.0，大蓝鱼的角色采用 CC BY-NC-SA 4.0，因此包含其中任一只的构建都不得商用。`resources/windows` 中的 libvpx 和 winpthreads 库保留各自的许可（BSD-3-Clause 和 MIT），见[其 NOTICE](../../resources/windows/NOTICE.md)。
