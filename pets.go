@@ -5,7 +5,7 @@ import (
 	"io/fs"
 	"slices"
 
-	"github.com/nsgo-dev/nspet/pet"
+	"github.com/nsgo-dev/nsgo-pet/pet"
 )
 
 // petFiles are every pet's manifest and clip rules; the clips themselves ship as resources beside them (resources/pets/<id>/mov and webm), which the player reads by asset path.

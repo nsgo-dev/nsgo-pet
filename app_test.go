@@ -9,9 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-pet/pet"
+	"github.com/nsgo-dev/nsgo-pet/pet/petapp"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
-	"github.com/nsgo-dev/nspet/pet"
 )
 
 // TestMain gives the platform the main thread under nsgo test -target.
@@ -43,7 +44,7 @@ func source(app *nsgotest.App, id string) string { return app.FindMounted("id:" 
 
 // NSGo-chan, the default pet, greets the user first, then goes on with an idle clip in the other player, which shows once it has a picture.
 func TestGreetsThenIdles(t *testing.T) {
-	app := nsgotest.Start(t, App(packs(t)), macOS)
+	app := nsgotest.Start(t, petapp.App(options(packs(t))), macOS)
 	if got := source(app, "slot1"); got != "asset:pets/nsgo-chan/mov/greeting.mov" {
 		t.Fatalf("first clip = %q, want the greeting", got)
 	}
@@ -61,7 +62,7 @@ func TestGreetsThenIdles(t *testing.T) {
 
 // Linux and Windows play the WebM clips.
 func TestOtherPlatformsPlayWebM(t *testing.T) {
-	app := nsgotest.Start(t, App(packs(t)), nsgotest.Environment(core.Environment{OS: core.OSLinux, Idiom: core.IdiomDesktop}))
+	app := nsgotest.Start(t, petapp.App(options(packs(t))), nsgotest.Environment(core.Environment{OS: core.OSLinux, Idiom: core.IdiomDesktop}))
 	if got := source(app, "slot1"); got != "asset:pets/nsgo-chan/webm/greeting.webm" {
 		t.Fatalf("first clip = %q", got)
 	}
@@ -166,7 +167,7 @@ func TestChooseKeepsToItsPool(t *testing.T) {
 
 // A press on the pet's body plays a click reaction once the greeting is over.
 func TestPressPlaysAClickReaction(t *testing.T) {
-	app := nsgotest.Start(t, App(packs(t)), macOS)
+	app := nsgotest.Start(t, petapp.App(options(packs(t))), macOS)
 	app.Play("id:slot1", core.VideoInfo{Duration: 5 * time.Second})
 	app.Progress("id:slot1", 5*time.Second, 5*time.Second)
 	app.Play("id:slot0", core.VideoInfo{Duration: 5 * time.Second})
@@ -178,35 +179,9 @@ func TestPressPlaysAClickReaction(t *testing.T) {
 	}
 }
 
-// Pets of a group are listed under its name after the ungrouped ones.
-func TestPetSectionsGroup(t *testing.T) {
-	ps := []*pet.Pack{{ID: "a", Name: "A"}, {ID: "b", Name: "B", Group: "G"}, {ID: "c", Name: "C"}, {ID: "d", Name: "D", Group: "G"}}
-	s := petSections(ps)
-	if len(s) != 2 || s[0].Group != "" || len(s[0].Packs) != 2 || s[0].Packs[1].ID != "c" || s[1].Group != "G" || len(s[1].Packs) != 2 || s[1].Packs[1].ID != "d" {
-		t.Fatalf("sections = %+v", s)
-	}
-}
-
-// The tray's menu opens the settings with Command-comma and quits with Command-Q.
-func TestTrayMenu(t *testing.T) {
-	var opened, quit bool
-	m := trayMenu(func() { opened = true }, func() { quit = true })
-	var labels []string
-	for _, it := range m {
-		if it.Separator {
-			continue
-		}
-		labels = append(labels, it.Label+" "+it.Shortcut)
-		it.OnSelect()
-	}
-	if !slices.Equal(labels, []string{"设置 mod+,", "退出 mod+q"}) || !opened || !quit {
-		t.Fatalf("menu %v, opened %v, quit %v", labels, opened, quit)
-	}
-}
-
 // A right click on the pet shows no menu.
 func TestPetHasNoMenu(t *testing.T) {
-	app := nsgotest.Start(t, App(packs(t)), macOS)
+	app := nsgotest.Start(t, petapp.App(options(packs(t))), macOS)
 	app.RightClick("id:body")
 	if m := app.PopupMenu; m != nil {
 		t.Fatalf("a right click showed %+v", m)
@@ -214,8 +189,8 @@ func TestPetHasNoMenu(t *testing.T) {
 }
 
 // prefs are the settings' state over a signal of the chosen pet and one of the statistics.
-func prefs(t *testing.T, cx *core.Scope, chosen *core.Signal[string], stats *core.Signal[bool]) Prefs {
-	return Prefs{Packs: packs(t), Chosen: chosen.Get, Choose: chosen.Set, Stats: stats.Get, SetStats: stats.Set}
+func prefs(t *testing.T, cx *core.Scope, chosen *core.Signal[string], stats *core.Signal[bool]) petapp.Prefs {
+	return petapp.Prefs{Packs: packs(t), Chosen: chosen.Get, Choose: chosen.Set, Switches: []petapp.Switch{statsSwitch(cx, stats)}, Labels: petapp.Chinese}
 }
 
 // idleClip is pk's idle clip in this platform's form, as the engine plays it: HEVC with alpha on macOS, WebM elsewhere.
@@ -232,7 +207,7 @@ func TestSettingsGridChoosesAPet(t *testing.T) {
 	var chosen *core.Signal[string]
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		chosen = core.NewSignal(cx, "nsgo-chan")
-		return Settings(cx, prefs(t, cx, chosen, core.NewSignal(cx, true)))
+		return petapp.Settings(cx, prefs(t, cx, chosen, core.NewSignal(cx, true)))
 	}, macOS)
 	for _, pk := range packs(t) {
 		if got := source(app, "clip-"+pk.ID); got != idleClip(pk, core.OSMacOS) {
@@ -248,10 +223,10 @@ func TestSettingsGridChoosesAPet(t *testing.T) {
 // The settings check for updates now and offer the newer version found.
 func TestSettingsCheckForUpdates(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return Settings(cx, prefs(t, cx, core.NewSignal(cx, "nsgo-chan"), core.NewSignal(cx, true)))
+		return petapp.Settings(cx, prefs(t, cx, core.NewSignal(cx, "nsgo-chan"), core.NewSignal(cx, true)))
 	}, macOS)
 	app.Update = func(bool) core.UpdateCheck {
-		return core.UpdateCheck{App: "nsgo-pet", Current: "0.1.0", Version: "0.2.0", URL: "https://github.com/nsgo-dev/nspet/releases/tag/v0.2.0"}
+		return core.UpdateCheck{App: "nsgo-pet", Current: "0.1.0", Version: "0.2.0", URL: "https://github.com/nsgo-dev/nsgo-pet/releases/tag/v0.2.0"}
 	}
 	app.Press("id:page-通用")
 	app.Press("id:update")
@@ -268,9 +243,7 @@ func TestSettingsTurnStatsOff(t *testing.T) {
 	var stats *core.Signal[bool]
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		stats = core.NewSignal(cx, statsOn(cx))
-		p := prefs(t, cx, core.NewSignal(cx, "nsgo-chan"), stats)
-		p.SetStats = func(on bool) { setStatsOn(cx, on); stats.Set(on) }
-		return Settings(cx, p)
+		return petapp.Settings(cx, prefs(t, cx, core.NewSignal(cx, "nsgo-chan"), stats))
 	}, macOS)
 	if !stats.GetUntracked() {
 		t.Fatal("statistics start off")
@@ -317,7 +290,7 @@ func TestOutfitsFollowTheSeason(t *testing.T) {
 }
 
 func TestTestsReportNoStats(t *testing.T) {
-	app := nsgotest.Start(t, App(packs(t)), macOS)
+	app := nsgotest.Start(t, petapp.App(options(packs(t))), macOS)
 	if _, ok := app.Storage().GetItem(installKey); ok {
 		t.Error("a test build made an install ID, so it would report its use")
 	}
@@ -349,7 +322,7 @@ func TestWindowsSettingsSwitchPets(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		chosen := core.NewSignal(cx, "nsgo-chan")
 		return core.View{Style: core.Style{Direction: core.Row}, Children: []core.Node{
-			core.View{Style: core.Style{Width: core.Pt(620), Height: core.Pt(500)}, Children: []core.Node{Settings(cx, prefs(t, cx, chosen, core.NewSignal(cx, true)))}},
+			core.View{Style: core.Style{Width: core.Pt(620), Height: core.Pt(500)}, Children: []core.Node{petapp.Settings(cx, prefs(t, cx, chosen, core.NewSignal(cx, true)))}},
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				p := pet.New(cx, find(chosen.Get()), pet.Options{})
 				cx.Post(p.Start)

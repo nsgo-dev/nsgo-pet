@@ -1,0 +1,7 @@
+[
+  { "Id": "idle", "File": "idle.png", "Pool": "Idle", "Weight": 100, "Frames": 12, "FrameMs": 110, "RestMs": 3000 },
+  { "Id": "hop", "File": "hop.png", "Pool": "Event", "Weight": 100, "Frames": 10, "FrameMs": 50, "Repeat": 2 },
+  { "Id": "click", "File": "hop.png", "Pool": "Click", "Weight": 100, "Frames": 10, "FrameMs": 50 },
+  { "Id": "dangle", "File": "dangle.png", "Pool": "Drag", "Weight": 0, "Frames": 8, "FrameMs": 90 },
+  { "Id": "busy", "File": "busy.png", "Pool": "Disabled", "Weight": 0, "Frames": 12, "FrameMs": 110 }
+]

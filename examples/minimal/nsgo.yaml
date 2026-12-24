@@ -1,0 +1,7 @@
+name: Dot
+id: dev.nsgo.pet.example
+version: 0.1.0
+dev:
+  target: native
+build:
+  targets: [macos_arm64, linux_x64, windows_x64]

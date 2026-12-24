@@ -10,12 +10,12 @@ The pet engine behind nsgo-pet is a Go module any [NSGo](https://github.com/nsgo
 ## Add the module
 
 ```sh
-go get github.com/nsgo-dev/nspet/pet@main
+go get github.com/nsgo-dev/nsgo-pet/pet@main
 ```
 
 ## Bring a pack
 
-A pet is a [pack](packs.md): a folder of clips and rules, with no code. Make your own, or ship one of [nsgo-pet's pets](pets.md) by copying its folder from [`resources/pets/`](https://github.com/nsgo-dev/nspet/tree/main/resources/pets) into your app's `resources/pets/`, keeping its `NOTICE.md` and its license.
+A pet is a [pack](packs.md): a folder of clips and rules, with no code. Make your own, or ship one of [nsgo-pet's pets](pets.md) by copying its folder from [`resources/pets/`](https://github.com/nsgo-dev/nsgo-pet/tree/main/resources/pets) into your app's `resources/pets/`, keeping its `NOTICE.md` and its license.
 
 Embed the packs' manifests and rules, and the engine plays their clips from your app's resources. Packs in a directory load with `pet.LoadDir(dir)` instead. A pack that fails to load is left out and named in the error:
 
@@ -29,9 +29,27 @@ func loadPacks() ([]*pet.Pack, error) {
 }
 ```
 
-On Windows, whose NSGo player refuses clips with alpha, the engine decodes the WebM clips itself with libvpx, which your app ships: copy `libvpx-1.dll` and `libwinpthread-1.dll` from nsgo-pet's [`resources/windows/`](https://github.com/nsgo-dev/nspet/tree/main/resources/windows) into your app's `resources/windows/`, with their licenses.
+On Windows, whose NSGo player refuses clips with alpha, the engine decodes the WebM clips itself with libvpx, which your app ships: copy `libvpx-1.dll` and `libwinpthread-1.dll` from nsgo-pet's [`resources/windows/`](https://github.com/nsgo-dev/nsgo-pet/tree/main/resources/windows) into your app's `resources/windows/`, with their licenses.
 
-## Show a pet
+## Make a pet app
+
+For an app that is a pet, `petapp` is all of it: the pet's window, a tray icon, and a settings window that switches pets and checks for updates, in Chinese or English.
+
+```go
+func main() {
+	packs, err := loadPacks()
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := petapp.Run(petapp.Options{Name: "My Pet", Packs: packs, TrayIcon: trayIcon}); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+`Options.Setup` adds the app's own tray items, settings switches and state, `Labels` its own words, and `RememberPlace` opens the pet where the user left it. [`examples/minimal`](https://github.com/nsgo-dev/nsgo-pet/tree/main/examples/minimal) is a whole app; nsgo-pet itself is another.
+
+## Show a pet in your app
 
 As a view in your own layout:
 
@@ -69,8 +87,27 @@ Your app owns the windows, menus and lifecycle: the engine opens no tray, checks
 | --- | --- |
 | `Act` | Plays an event now |
 | `Play(id)` | Plays a clip by ID, such as one for your app's running, waiting or done state |
-| `PlaceAtCorner` | Moves the pet's own window to the bottom right of the screen |
+| `PlaceAtCorner`, `PlaceAt(point)` | Moves the pet's own window to the bottom right of the screen, or to a point |
 | `Leave(done)` | Plays the exit clip, then calls `done`, where you close the pet's window or view |
+
+To have the pet stand for a state for as long as it lasts, name the state's clip in `Options.State`. The pet changes at once as the signals it reads do, and goes back to its idles and events on `""`:
+
+```go
+pet.Options{
+	State: func() string {
+		switch {
+		case failed.Get():
+			return "failed"
+		case running.Get():
+			return "working"
+		}
+		return ""
+	},
+	OnPress: openMyApp,
+}
+```
+
+`Place` and `OnPlace` open the pet's window where the user left it.
 
 To have the pet's clips follow what the user is doing in your app, rather than which app is in front, pass `Options.Context`:
 

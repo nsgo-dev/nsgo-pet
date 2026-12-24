@@ -1,20 +1,29 @@
-package main
+package petapp
 
 import (
+	"github.com/nsgo-dev/nsgo-pet/pet"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/updater"
-	"github.com/nsgo-dev/nspet/pet"
 )
 
 // Prefs are what the settings show and change, the app's state.
 type Prefs struct {
-	Packs    []*pet.Pack
+	Packs []*pet.Pack
+	// Chosen is the ID of the pet that shows, which Choose changes.
 	Chosen   func() string
 	Choose   func(id string)
-	Stats    func() bool
-	SetStats func(on bool)
+	Switches []Switch
+	Labels   Labels
+}
+
+// Switch is a setting of the app's own that is on or off.
+type Switch struct {
+	Label    string
+	TestID   string
+	Checked  func() bool
+	OnChange func(on bool)
 }
 
 // petSection is pets listed under a group's name, or under none.
@@ -42,22 +51,20 @@ func petSections(packs []*pet.Pack) []petSection {
 	return sections
 }
 
-// settingsPages are the settings' pages by title, the pets first.
-var settingsPages = []string{"宠物", "通用"}
-
 // titleBarHeight is the height of the settings' own title bar, which holds the pages' tabs.
 const titleBarHeight = 52
 
-// Settings is the settings window: a title bar of its own with a tab for each page, the pets in a grid, each choosing itself as pressed, then checking for updates and the usage statistics.
+// Settings is the settings window: a title bar of its own with a tab for each page, the pets in a grid, each choosing itself as pressed, then checking for updates and the app's switches. App opens it from the tray; an app with a window of its own shows it there.
 func Settings(cx *core.Scope, prefs Prefs) core.Node {
 	desktop.SetTitleBar(cx, desktop.TitleBarHidden, titleBarHeight)
-	page := core.NewSignal(cx, settingsPages[0])
+	pages := []string{prefs.Labels.Pets, prefs.Labels.General}
+	page := core.NewSignal(cx, 0)
 
 	var tabs []core.Node
-	for _, title := range settingsPages {
+	for i, title := range pages {
 		tabs = append(tabs, base.Button{Label: title, TestID: "page-" + title,
-			Selected: func() bool { return page.Get() == title },
-			OnPress:  func(core.PressEvent) { page.Set(title) },
+			Selected: func() bool { return page.Get() == i },
+			OnPress:  func(core.PressEvent) { page.Set(i) },
 			Class:    "h-7 px-3 justify-center rounded-md hover:bg-black/5 selected:bg-black/10 dark:hover:bg-white/5 dark:selected:bg-white/10",
 			Children: []core.Node{core.Text{Class: "text-sm text-neutral-900 dark:text-neutral-100", Content: title}}})
 	}
@@ -74,7 +81,7 @@ func Settings(cx *core.Scope, prefs Prefs) core.Node {
 	return core.View{Class: "flex-1 bg-white dark:bg-neutral-900", Children: []core.Node{
 		bar,
 		core.Dynamic(func(cx *core.Scope) core.Node {
-			if page.Get() == settingsPages[0] {
+			if page.Get() == 0 {
 				return petGrid(cx, prefs)
 			}
 			return general(cx, prefs)
@@ -108,23 +115,34 @@ func petGrid(cx *core.Scope, prefs Prefs) core.Node {
 	return core.Scroll{Class: "flex-1", Children: []core.Node{core.View{Class: "p-4 gap-4", Children: sections}}}
 }
 
-// general is checking for updates and the usage statistics.
+// general is checking for updates and the app's switches.
 func general(cx *core.Scope, prefs Prefs) core.Node {
 	row := "flex-row items-center justify-between gap-3 min-h-11 px-3"
+	line := " border-b border-black/10 dark:border-white/10"
+	label := func(text string) core.Node {
+		return core.Text{Class: "text-sm text-neutral-900 dark:text-neutral-100", Content: text}
+	}
+	class := func(i int) string {
+		if i < len(prefs.Switches) {
+			return row + line
+		}
+		return row
+	}
+	rows := []core.Node{core.View{Class: class(0), Children: []core.Node{
+		label(prefs.Labels.CheckForUpdates),
+		base.Button{TestID: "update", Label: prefs.Labels.Check, OnPress: func(core.PressEvent) { updater.Check(cx) },
+			Class:    "px-3 h-7 justify-center rounded-md bg-blue-500 active:bg-blue-600",
+			Children: []core.Node{core.Text{Class: "text-sm text-white", Content: prefs.Labels.Check}}},
+	}}}
+	for i, sw := range prefs.Switches {
+		rows = append(rows, core.View{Class: class(i + 1), Children: []core.Node{
+			label(sw.Label),
+			base.Switch{TestID: sw.TestID, Label: sw.Label, Checked: sw.Checked, OnChange: sw.OnChange,
+				TrackClass: "flex-row w-10 h-6 rounded-full bg-neutral-300 dark:bg-neutral-600 checked:bg-blue-500 checked:justify-end",
+				ThumbClass: "size-5 m-0.5 rounded-full bg-white"},
+		}})
+	}
 	return core.View{Class: "flex-1 p-4", Children: []core.Node{
-		core.View{Class: "rounded-lg bg-black/[0.04] dark:bg-white/[0.05]", Children: []core.Node{
-			core.View{Class: row + " border-b border-black/10 dark:border-white/10", Children: []core.Node{
-				core.Text{Class: "text-sm text-neutral-900 dark:text-neutral-100", Content: "检查更新"},
-				base.Button{TestID: "update", Label: "检查", OnPress: func(core.PressEvent) { updater.Check(cx) },
-					Class:    "px-3 h-7 justify-center rounded-md bg-blue-500 active:bg-blue-600",
-					Children: []core.Node{core.Text{Class: "text-sm text-white", Content: "检查"}}},
-			}},
-			core.View{Class: row, Children: []core.Node{
-				core.Text{Class: "text-sm text-neutral-900 dark:text-neutral-100", Content: "发送匿名使用统计"},
-				base.Switch{TestID: "stats", Label: "发送匿名使用统计", Checked: prefs.Stats, OnChange: prefs.SetStats,
-					TrackClass: "flex-row w-10 h-6 rounded-full bg-neutral-300 dark:bg-neutral-600 checked:bg-blue-500 checked:justify-end",
-					ThumbClass: "size-5 m-0.5 rounded-full bg-white"},
-			}},
-		}},
+		core.View{Class: "rounded-lg bg-black/[0.04] dark:bg-white/[0.05]", Children: rows},
 	}}
 }

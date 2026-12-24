@@ -33,7 +33,7 @@
 
 ## Install
 
-Download the disk image for macOS, the installer for Windows x64, or the Debian package, Arch package or AppImage for Linux, from the [releases](https://github.com/nsgo-dev/nspet/releases).
+Download the disk image for macOS, the installer for Windows x64, or the Debian package, Arch package or AppImage for Linux, from the [releases](https://github.com/nsgo-dev/nsgo-pet/releases).
 
 Linux needs GStreamer's bad plugins (`gstreamer1.0-plugins-bad`) to play clips with alpha; the Debian and Arch packages depend on them.
 
@@ -45,12 +45,30 @@ Released builds send an anonymous pageview to [Umami](https://umami.is) as they 
 2. Drag her anywhere, or click her for a reaction.
 3. Open 设置 from her tray icon to switch pets, check for updates or turn the statistics off, or choose 退出 there to quit.
 
+## Making your own pet app
+
+nsgo-pet is also a package. `petapp` is a whole pet app, the pet's window, a tray icon and a settings window that switches pets and checks for updates, for which you bring the pets:
+
+```go
+func main() {
+	packs, err := pet.LoadDir("pets")
+	if len(packs) == 0 {
+		log.Fatal(err)
+	}
+	if err := petapp.Run(petapp.Options{Name: "My Pet", Packs: packs, TrayIcon: trayIcon}); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+Run `go tool nsgo dev` in [`examples/minimal`](examples/minimal) for the smallest whole app, whose pet is sprite sheets drawn by code, without a video.
+
 ## Embedding the pet engine
 
-The engine is the Go module `github.com/nsgo-dev/nspet/pet`: the pack format, the clip rules and the view that plays them. It ships no pets and no assets; your app brings its own packs, each under its own license.
+The engine is the Go module `github.com/nsgo-dev/nsgo-pet/pet`: the pack format, the clip rules and the view that plays them. It ships no pets and no assets; your app brings its own packs, each under its own license.
 
 ```sh
-go get github.com/nsgo-dev/nspet/pet@main
+go get github.com/nsgo-dev/nsgo-pet/pet@main
 ```
 
 Load packs from a directory, or from your app's resources with `pet.Load(fsys, "asset:pets")`. A pack that fails to load is left out and named in the error:
@@ -91,10 +109,10 @@ Your app owns the windows, menus and lifecycle. The engine opens no tray, checks
 | --- | --- |
 | `Act` | Plays an event now |
 | `Play(id)` | Plays a clip by ID, such as one for your app's running, waiting or done state |
-| `PlaceAtCorner` | Moves the pet's own window to the bottom right of the screen |
+| `PlaceAtCorner`, `PlaceAt(point)` | Moves the pet's own window to the bottom right of the screen, or to a point |
 | `Leave(done)` | Plays the exit clip, then calls `done`, where you close the pet's window or view |
 
-`Options.Context` tells the clips' `Working` and `Coding` weights what the user is doing; without it the pet looks at the app in front. The [pack format](docs/architecture/packs.md) describes how to make packs.
+`Options.State` names the clip of what your app is doing, which plays for as long as it lasts. `Options.Context` tells the clips' `Working` and `Coding` weights what the user is doing; without it the pet looks at the app in front. The [pack format](docs/architecture/packs.md) describes how to make packs.
 
 ## Pets
 
@@ -128,7 +146,7 @@ Needs Go 1.27.5 or later. From the repository root:
 
 ```sh
 go tool nsgo dev           # build and open the pet
-go tool nsgo test .        # the app's headless tests, which check every pet in resources/pets
+go tool nsgo test . ./examples/...  # the app's headless tests, which check every pet in resources/pets
 (cd pet && go test ./...)  # the engine's tests
 ```
 
@@ -138,7 +156,7 @@ The docs in `docs/public/` are published with the website at [nsgo.dev/pet](http
 
 Each change users notice adds a fragment to [`changelog.d/`](changelog.d/README.md). To release, rewrite `CHANGELOG.md` as `## [<version>] - <date>` from the fragments and delete them, set `version` in `nsgo.yaml` to the same version and push the tag `v<version>`. [The release workflow](.github/workflows/release.yml) builds, signs and publishes the installers with that section as the notes.
 
-Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing code, and [AGENTS.md](AGENTS.md) for how Agents work here. The latest release is described in [CHANGELOG.md](CHANGELOG.md), older ones on [GitHub Releases](https://github.com/nsgo-dev/nspet/releases).
+Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing code, and [AGENTS.md](AGENTS.md) for how Agents work here. The latest release is described in [CHANGELOG.md](CHANGELOG.md), older ones on [GitHub Releases](https://github.com/nsgo-dev/nsgo-pet/releases).
 
 ## Sponsors
 

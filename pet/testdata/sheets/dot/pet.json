@@ -1,0 +1,9 @@
+{
+  "name": "Dot",
+  "width": 120,
+  "height": 120,
+  "body": { "left": 15, "top": 15, "width": 70, "height": 82 },
+  "eventSeconds": 30,
+  "clips": { "greeting": "hop", "exit": "hop", "drag": "dangle", "idle": "idle" },
+  "license": "MIT, drawn by examples/minimal/art"
+}

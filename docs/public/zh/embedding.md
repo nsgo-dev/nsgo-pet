@@ -10,12 +10,12 @@ nsgo-pet 背后的宠物引擎是一个 Go 模块，任何 [NSGo](https://github
 ## 添加模块
 
 ```sh
-go get github.com/nsgo-dev/nspet/pet@main
+go get github.com/nsgo-dev/nsgo-pet/pet@main
 ```
 
 ## 准备宠物包
 
-一只宠物就是一个[宠物包](packs.md)：装着动画和规则的文件夹，不需要写代码。你可以自己做，也可以分发 [nsgo-pet 的宠物](pets.md)：把它的文件夹从 [`resources/pets/`](https://github.com/nsgo-dev/nspet/tree/main/resources/pets) 复制到你应用的 `resources/pets/`，保留它的 `NOTICE.md` 和许可证。
+一只宠物就是一个[宠物包](packs.md)：装着动画和规则的文件夹，不需要写代码。你可以自己做，也可以分发 [nsgo-pet 的宠物](pets.md)：把它的文件夹从 [`resources/pets/`](https://github.com/nsgo-dev/nsgo-pet/tree/main/resources/pets) 复制到你应用的 `resources/pets/`，保留它的 `NOTICE.md` 和许可证。
 
 嵌入宠物包的清单和规则，引擎会从应用资源播放它们的动画；放在目录里的宠物包则用 `pet.LoadDir(dir)` 加载。加载失败的包会被跳过，并在错误里写明：
 
@@ -29,9 +29,27 @@ func loadPacks() ([]*pet.Pack, error) {
 }
 ```
 
-Windows 上 NSGo 的播放器拒绝带透明通道的动画，引擎会用 libvpx 自己解码 WebM 动画，而 libvpx 由你的应用分发：把 nsgo-pet 的 [`resources/windows/`](https://github.com/nsgo-dev/nspet/tree/main/resources/windows) 里的 `libvpx-1.dll` 和 `libwinpthread-1.dll` 连同它们的许可复制到你的应用的 `resources/windows/`。
+Windows 上 NSGo 的播放器拒绝带透明通道的动画，引擎会用 libvpx 自己解码 WebM 动画，而 libvpx 由你的应用分发：把 nsgo-pet 的 [`resources/windows/`](https://github.com/nsgo-dev/nsgo-pet/tree/main/resources/windows) 里的 `libvpx-1.dll` 和 `libwinpthread-1.dll` 连同它们的许可复制到你的应用的 `resources/windows/`。
 
-## 展示宠物
+## 做一个宠物应用
+
+如果应用本身就是一只宠物，`petapp` 就是它的全部：宠物窗口、托盘图标，以及能换宠物、检查更新的设置窗口，自带中文和英文。
+
+```go
+func main() {
+	packs, err := loadPacks()
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := petapp.Run(petapp.Options{Name: "My Pet", Packs: packs, TrayIcon: trayIcon}); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+`Options.Setup` 加上应用自己的托盘菜单项、设置开关和状态，`Labels` 换成自己的文字，`RememberPlace` 让宠物在用户上次放的位置打开。[`examples/minimal`](https://github.com/nsgo-dev/nsgo-pet/tree/main/examples/minimal) 是一个完整的应用，nsgo-pet 自己也是。
+
+## 在你的应用里展示宠物
 
 作为一个视图放进你自己的布局：
 
@@ -69,8 +87,27 @@ pet.ClipView{Pack: pack, Clip: pack.Clips.Idle, Class: "size-24"}
 | --- | --- |
 | `Act` | 立即播放一个事件 |
 | `Play(id)` | 按 ID 播放动画，比如对应你应用的运行中、等待或完成状态 |
-| `PlaceAtCorner` | 把宠物自己的窗口移到屏幕右下角 |
+| `PlaceAtCorner`、`PlaceAt(point)` | 把宠物自己的窗口移到屏幕右下角或指定位置 |
 | `Leave(done)` | 播放退场动画后调用 `done`，在里面关闭宠物的窗口或视图 |
+
+想让宠物在某个状态持续期间一直表现它，就在 `Options.State` 里返回该状态的动画。它读取的信号一变，宠物马上跟着变；返回 `""` 时回到平时的待机和事件：
+
+```go
+pet.Options{
+	State: func() string {
+		switch {
+		case failed.Get():
+			return "failed"
+		case running.Get():
+			return "working"
+		}
+		return ""
+	},
+	OnPress: openMyApp,
+}
+```
+
+`Place` 和 `OnPlace` 让宠物的窗口在用户上次放的位置打开。
 
 想让动画跟着用户在你应用里做的事走，而不是看前台是哪个应用，就传入 `Options.Context`：
 

@@ -1,0 +1,124 @@
+package pet
+
+import (
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+)
+
+// sheet says whether the clip is a sprite sheet, an image of its frames side by side, rather than a video.
+func (r Rule) sheet() bool { return r.Frames > 0 }
+
+// pace is how long each of a sheet's frames shows.
+func (r Rule) pace() time.Duration { return time.Duration(r.FrameMs) * time.Millisecond }
+
+// steps is how many frames a sheet shows before it ends.
+func (r Rule) steps() int { return r.Frames * max(r.Repeat, 1) }
+
+// motion is how long a sheet's frames move, without the rest after them.
+func (r Rule) motion() time.Duration { return r.pace() * time.Duration(r.steps()) }
+
+// checkSheet reports a sheet that cannot play.
+func (r Rule) checkSheet() error {
+	switch {
+	case r.Frames == 0:
+		return nil
+	case r.Frames < 0 || r.FrameMs <= 0 || r.RestMs < 0 || r.Repeat < 0:
+		return fmt.Errorf("animations.json: %q needs positive Frames and FrameMs, and no negative RestMs or Repeat", r.ID)
+	case r.Still < 0 || r.Still >= r.Frames:
+		return fmt.Errorf("animations.json: %q has no frame %d to hold still on", r.ID, r.Still)
+	}
+	return nil
+}
+
+// sheetView plays a sprite sheet over its parent's box, contained in it as a video is: a timer moves the image from frame to frame and nothing draws between them.
+type sheetView struct {
+	// clip is the sheet to play and where it is, a zero Rule for none.
+	clip func() (Rule, string)
+	pack *Pack
+	// run plays the clip again from its start as it changes.
+	run    func() int
+	paused func() bool
+
+	onLoad     func()
+	onProgress func(position time.Duration)
+	onEnd      func()
+	testID     string
+}
+
+// Render implements core.Node.
+func (v sheetView) Render(cx *core.Scope) core.Node {
+	frame := core.NewSignal(cx, 0)
+	source := core.NewMemo(cx, func() string { _, src := v.clip(); return src })
+	// loaded is the source whose image is up: a clip starts with its first visible frame.
+	loaded := core.NewSignal(cx, "")
+	playing := core.NewMemo(cx, func() bool {
+		return !v.paused() && loaded.Get() == source.Get() && cx.Env().Lifecycle() != core.LifecycleBackground
+	})
+	cx.Effect(func() {
+		// A slot that showed a video since has let its image go, which loads again.
+		if source.Get() == "" {
+			loaded.Set("")
+		}
+	})
+	cx.Effect(func() {
+		r, _ := v.clip()
+		v.run()
+		// Where motion is reduced, the frame that says the clip by itself stands for as long as the clip would play.
+		still := cx.Env().ReduceMotion()
+		frame.Set(0)
+		if still {
+			frame.Set(r.Still)
+		}
+		if !r.sheet() || !playing.Get() {
+			return
+		}
+		end := func() { cx.AfterFunc(time.Duration(r.RestMs)*time.Millisecond, v.onEnd) }
+		if still {
+			cx.AfterFunc(r.motion(), end)
+			return
+		}
+		at := 0
+		// Each frame is due from the clip's start, so that late timers do not add up and slow the clip.
+		start := cx.Now()
+		wait := func(fn func()) { cx.AfterFunc(max(start.Add(r.pace()*time.Duration(at+1)).Sub(cx.Now()), 0), fn) }
+		var step func()
+		step = func() {
+			at++
+			// The clip rests on its first frame.
+			frame.Set(at % r.Frames)
+			v.onProgress(r.pace() * time.Duration(at))
+			if at == r.steps() {
+				end()
+				return
+			}
+			wait(step)
+		}
+		wait(step)
+	})
+	box := core.NewSignal(cx, core.Size{})
+	contained := func() core.Style {
+		b, w, h := box.Get(), v.pack.Width, v.pack.Height
+		scale := min(b.Width/w, b.Height/h)
+		return core.Style{Width: core.Pt(w * scale), Height: core.Pt(h * scale), Left: core.Pt((b.Width - w*scale) / 2), Top: core.Pt((b.Height - h*scale) / 2)}
+	}
+	return core.View{Style: fill(), OnLayout: func(b core.Bounds) { box.Set(b.Size) }, Children: []core.Node{core.View{
+		Style: core.Style{Position: core.Absolute, Overflow: core.Hidden}, StyleFunc: contained, Children: []core.Node{core.Image{
+			SourceFunc: func() core.ImageSource { return core.ImageSource{URI: source.Get()} },
+			ResizeMode: core.Stretch,
+			Style:      core.Style{Position: core.Absolute, Top: core.Pt(0), Height: core.Pct(100)},
+			StyleFunc: func() core.Style {
+				r, _ := v.clip()
+				return core.Style{Width: core.Pct(100 * float32(max(r.Frames, 1))), Left: core.Pct(-100 * float32(frame.Get()))}
+			},
+			OnLoad: func(core.Size) {
+				loaded.Set(source.GetUntracked())
+				v.onLoad()
+			},
+			OnError: func(err error) { log.Printf("clip %s: %v", source.GetUntracked(), err) },
+			Label:   v.pack.Name,
+			TestID:  v.testID,
+		}}}}}
+}

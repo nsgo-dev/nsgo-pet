@@ -6,9 +6,11 @@ nsgo-pet is two things in one repository: the pet engine, a Go module any NSGo a
 
 | Path | Responsibility |
 | --- | --- |
-| `pet/` | The engine, module `github.com/nsgo-dev/nspet/pet`: loading packs, choosing clips, the view and the pet's window behavior |
+| `pet/` | The engine, module `github.com/nsgo-dev/nsgo-pet/pet`: loading packs, choosing clips, the view and the pet's window behavior |
+| `pet/petapp/` | The ready-made app around the engine: the pet's window, tray and settings window, for this app and any other to run |
 | `pet/testdata/pets/` | Fixture packs of JSON alone, so the engine tests without clips |
-| `app.go`, `settings.go`, `pets.go`, `stats.go` | The app: the main window, tray, settings window, saved choices, the embedded manifests and the usage statistics |
+| `app.go`, `pets.go`, `stats.go` | The app, a host of `petapp`: its options, the embedded manifests and the usage statistics |
+| `examples/minimal/` | The smallest app on `petapp`, with a pet of sprite sheets its `art` command draws |
 | `resources/pets/` | The app's pets, their clips and notices; never part of the engine |
 | `tools/` | Converters and fetch scripts that build packs, and the release notes script |
 | `docs/public/` | The docs nsgo.dev/pet publishes, one folder per language, for the app's users and the engine's |
@@ -17,8 +19,9 @@ nsgo-pet is two things in one repository: the pet engine, a Go module any NSGo a
 ## Boundaries
 
 - The engine is a module of its own so that importing it downloads no pets: `resources/` is about 175 MB and belongs to the app alone. The root `go.mod` replaces the engine with `./pet`, so both change together in one commit.
-- The engine ships no assets and no app policy. It opens no tray, checks for no updates, writes no storage, shows no text of its own and never calls `cx.Quit()`; menus, labels and lifecycle are the host's.
+- The engine ships no assets and no app policy. It opens no tray, checks for no updates, writes no storage, shows no text of its own and never calls `cx.Quit()`; menus, labels and lifecycle are the host's. `petapp` is such a host: what every pet app shares goes there, and what is nsgo-pet's alone, its pets, words and statistics, stays in the root.
 - On Windows, whose NSGo player refuses video with alpha ([nsgo#862](https://github.com/nsgo-dev/nsgo/issues/862)), the engine plays the WebM clips in its own decoder over libvpx, which the host ships in `resources/windows`. Elsewhere it plays them with `core.Video`.
+- A clip is a video or a sprite sheet. A sheet is one image for every platform and needs neither GStreamer's plugins nor libvpx; a pack mounts only the players its clips need.
 - `ClipView` exports the same choice, so a host's previews of a pack, such as the app's settings grid, play where its pet does.
 - Everything that moves a window is behind `Options.Window`. A pet in a host's view plays walking clips in place and dangles where it is, as it has no window to move.
 - What the user is doing reaches the clips through `Context` alone: the host's `Options.Context`, or the app in front without one. Clip rules never read the host's state another way.
