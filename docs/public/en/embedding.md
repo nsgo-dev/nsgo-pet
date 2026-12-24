@@ -107,7 +107,22 @@ pet.Options{
 }
 ```
 
-`Place` and `OnPlace` open the pet's window where the user left it.
+A clip whose rule has `Once` plays a single time for its state and then holds still, such as a cheer for a finished build.
+
+`Place` and `OnPlace` open the pet's window where the user left it, and `Label` names the pet for assistive technology.
+
+To keep the pets out of some of your app's builds, such as those for phones, embed them in Go files with a build constraint instead of the app's resources, and load them with an empty base. This takes packs of [sprite sheets](packs.md#sprite-sheets) only:
+
+```go
+//go:embed all:pets
+var files embed.FS
+
+pets, err := fs.Sub(files, "pets")
+if err != nil {
+	return nil, err
+}
+return pet.Load(pets, "")
+```
 
 To have the pet's clips follow what the user is doing in your app, rather than which app is in front, pass `Options.Context`:
 

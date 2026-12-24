@@ -73,6 +73,7 @@ A clip can be an image of its frames side by side instead of two videos, which s
 | `Repeat` | How many times the frames play before the clip ends, once without it |
 | `RestMs` | How long the first frame is held after them; a resting pet draws nothing |
 | `Still` | The frame shown instead, counted from 0, where the user asked for less motion |
+| `Once` | Whether a clip that [stands for a state](embedding.md) plays only once, for videos too |
 
 Draw frames at twice the pack's size, and keep the image within 8192 pixels, the widest some graphics cards take. A pack can mix sheets and videos.
 

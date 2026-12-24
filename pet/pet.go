@@ -25,7 +25,9 @@ type Options struct {
 	State func() string
 	// OnPress runs as the user clicks the pet, beside its click reaction.
 	OnPress func()
-	// Place is where the pet's window goes at the start, moved onto a screen when none holds it; nil is the corner, as PlaceAtCorner. OnPlace hears where the user dragged it, for the host to save.
+	// Label is what assistive technology calls the pet, which is then a button; nil leaves it out. It follows the signals it reads.
+	Label func() string
+	// Place is where the pet's window goes at the start, moved onto a screen when none holds it; nil is the corner, as PlaceAtCorner. As the screens change the pet comes back there, or as near as it shows. OnPlace hears where the user dragged it, for the host to save.
 	Place   *core.Point
 	OnPlace func(core.Point)
 	// Rand chooses the clips; nil seeds one from the clock.
@@ -66,6 +68,8 @@ type Pet struct {
 	dragging bool
 	// dropped is where the drag moved the window last, which the platform may not have reported back yet, nil before it moved.
 	dropped *core.Point
+	// home is where the host or the user put the window, also while its screen is gone, nil for the corner.
+	home *core.Point
 }
 
 // movement walks the window from start to end while a clip with a MoveKind plays, and back to origin after.
@@ -103,6 +107,8 @@ func (p *Pet) Start() {
 		} else {
 			p.PlaceAtCorner()
 		}
+		p.followScreens()
+		p.watchPointer()
 	}
 	if p.opts.State != nil {
 		first := true
@@ -121,6 +127,10 @@ func (p *Pet) Start() {
 // View is the pet: two players under a body that takes the pointer.
 func (p *Pet) View() core.Node {
 	b := p.pack.Body
+	var role core.Role
+	if p.opts.Label != nil {
+		role = core.RoleButton
+	}
 	st := core.Style{FlexGrow: 1}
 	if !p.opts.Window {
 		st = core.Style{Width: core.Pt(p.pack.Width), Height: core.Pt(p.pack.Height), FlexShrink: core.NoShrink}
@@ -130,9 +140,11 @@ func (p *Pet) View() core.Node {
 		core.View{PointerEvents: core.PointerEventsNone, Style: fill(), Children: []core.Node{p.slots[0].view(p, 0), p.slots[1].view(p, 1)}},
 		// The pet's body takes the presses, the drags and the right clicks; the rest of the window lets the pointer through. Pointer hit testing by the clip's alpha is NSGo's #599.
 		core.View{
-			TestID:  "body",
-			Style:   core.Style{Position: core.Absolute, Left: core.Pct(b.Left), Top: core.Pct(b.Top), Width: core.Pct(b.Width), Height: core.Pct(b.Height)},
-			OnPress: func(core.PressEvent) { p.click() },
+			TestID:    "body",
+			Role:      role,
+			LabelFunc: p.opts.Label,
+			Style:     core.Style{Position: core.Absolute, Left: core.Pct(b.Left), Top: core.Pct(b.Top), Width: core.Pct(b.Width), Height: core.Pct(b.Height)},
+			OnPress:   func(core.PressEvent) { p.click() },
 			OnContextMenu: func(e core.ContextMenuEvent) {
 				if p.opts.Menu != nil {
 					desktop.PopupMenu(p.cx, p.opts.Menu(), e.Position, nil)
@@ -423,6 +435,9 @@ func (p *Pet) eventInterval() time.Duration {
 
 // finished runs as the front clip ends, and picks what follows, as Big Blue Fish's AnimationFinished.
 func (p *Pet) finished() {
+	if r := p.slots[p.front.GetUntracked()].rule.GetUntracked(); r.Once && p.phase == phaseIdle && r.ID == p.state {
+		return
+	}
 	switch p.phase {
 	case phaseExit:
 		p.left()
@@ -564,6 +579,7 @@ func (p *Pet) PlaceAtCorner() {
 	if !p.opts.Window {
 		return
 	}
+	p.home = nil
 	s := p.screen()
 	if s.Size.Width == 0 {
 		return
@@ -579,12 +595,34 @@ func (p *Pet) PlaceAt(at core.Point) {
 	if !p.opts.Window {
 		return
 	}
+	home := at
+	p.home = &home
 	s := p.screenAt(core.Point{X: at.X + p.pack.Width/2, Y: at.Y + p.pack.Height/2})
 	if s.Size.Width > 0 {
 		at.X = max(s.Origin.X, min(at.X, s.Origin.X+s.Size.Width-p.pack.Width))
 		at.Y = max(s.Origin.Y, min(at.Y, s.Origin.Y+s.Size.Height-p.pack.Height))
 	}
 	desktop.SetWindowFrame(p.cx, desktop.WindowFrame{X: at.X, Y: at.Y, Move: true, Width: p.pack.Width, Height: p.pack.Height})
+}
+
+// followScreens puts the window back where it belongs as the screens change, such as when the one it stood on goes.
+func (p *Pet) followScreens() {
+	first := true
+	p.cx.Effect(func() {
+		p.cx.Env().Displays()
+		if first || p.dragging {
+			first = false
+			return
+		}
+		p.cx.Untrack(func() {
+			p.move = nil
+			if p.home != nil {
+				p.PlaceAt(*p.home)
+			} else {
+				p.PlaceAtCorner()
+			}
+		})
+	})
 }
 
 func (p *Pet) click() {
@@ -619,8 +657,11 @@ func (p *Pet) pan(e core.PanEvent) {
 	case core.GestureEnded, core.GestureCancelled:
 		p.dragging = false
 		p.playIdle()
-		if p.dropped != nil && p.opts.OnPlace != nil {
-			p.opts.OnPlace(*p.dropped)
+		if p.dropped != nil {
+			p.home = p.dropped
+			if p.opts.OnPlace != nil {
+				p.opts.OnPlace(*p.dropped)
+			}
 		}
 	}
 }

@@ -41,9 +41,12 @@ type Pack struct {
 	// Base is where the pet's sheets, mov and webm directories play from: an "asset:" path in the app's resources or a file path.
 	Base   string  `json:"-"`
 	Policy *Policy `json:"-"`
+
+	// art holds the sheets of a pack without a Base, nil for one that plays from its Base.
+	art fs.FS
 }
 
-// Load reads every pet in fsys, each a directory at its top holding pet.json and animations.json, in the order of their IDs; base is where fsys's directories play from, such as "asset:pets" for resources/pets. A pet that fails to load is left out, and the error names each one; the error is nil when every pet loads, and says so when none does.
+// Load reads every pet in fsys, each a directory at its top holding pet.json and animations.json, in the order of their IDs; base is where fsys's directories play from, such as "asset:pets" for resources/pets. With an empty base the pets play from fsys itself, such as an embed.FS that only some of the app's builds carry; their clips are then all sheets, as a video needs a path to play from. A pet that fails to load is left out, and the error names each one; the error is nil when every pet loads, and says so when none does.
 func Load(fsys fs.FS, base string) ([]*Pack, error) {
 	manifests, err := fs.Glob(fsys, "*/pet.json")
 	if err != nil {
@@ -58,7 +61,14 @@ func Load(fsys fs.FS, base string) ([]*Pack, error) {
 			errs = append(errs, fmt.Errorf("%s: %w", dir, err))
 			continue
 		}
-		p.Base = base + "/" + dir
+		if base == "" {
+			if p.art, err = sheets(fsys, dir, p.Policy); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", dir, err))
+				continue
+			}
+		} else {
+			p.Base = base + "/" + dir
+		}
 		packs = append(packs, p)
 	}
 	if len(packs) == 0 {
@@ -74,6 +84,23 @@ func LoadDir(dir string) ([]*Pack, error) {
 		return nil, err
 	}
 	return Load(os.DirFS(abs), filepath.ToSlash(abs))
+}
+
+// sheets is the directory dir keeps its clips in, once every one of them is there and a sheet.
+func sheets(fsys fs.FS, dir string, policy *Policy) (fs.FS, error) {
+	art, err := fs.Sub(fsys, dir+"/sheets")
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range policy.Rules {
+		if !r.sheet() {
+			return nil, fmt.Errorf("animations.json: %q is a video, which needs a base to play from", r.ID)
+		}
+		if _, err := fs.Stat(art, r.File); err != nil {
+			return nil, err
+		}
+	}
+	return art, nil
 }
 
 func loadPack(fsys fs.FS, dir string) (*Pack, error) {
