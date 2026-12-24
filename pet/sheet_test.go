@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -257,5 +258,136 @@ func TestMixedPackWaitsForItsImage(t *testing.T) {
 	app.Advance(170 * time.Millisecond)
 	if f := frameOf(app, "sheet1"); f != 3 {
 		t.Fatalf("on frame %d after three paces, want 3", f)
+	}
+}
+
+// Without a base the sheets come from the files themselves, which must hold every clip as one.
+func TestLoadFromFilesAlone(t *testing.T) {
+	files := func(change func(rules string) string) fstest.MapFS {
+		out := fstest.MapFS{}
+		for _, name := range []string{"pet.json", "animations.json"} {
+			data, err := os.ReadFile("testdata/sheets/dot/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "animations.json" {
+				data = []byte(change(string(data)))
+			}
+			out["dot/"+name] = &fstest.MapFile{Data: data}
+		}
+		for _, name := range []string{"idle", "hop", "dangle", "busy"} {
+			out["dot/sheets/"+name+".png"] = &fstest.MapFile{Data: []byte(name)}
+		}
+		return out
+	}
+	packs, err := Load(files(func(s string) string { return s }), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		p := New(cx, packs[0], Options{})
+		cx.Post(p.Start)
+		return p.View()
+	}, linux)
+	if got := app.FindMounted("id:sheet1").Image.Source; got.URI != "" || string(got.Data) != "hop" {
+		t.Fatalf("the greeting plays from %q and %q, want the file's data", got.URI, got.Data)
+	}
+	for want, change := range map[string]func(string) string{
+		"is a video": func(s string) string { return strings.Replace(s, `"Frames": 8, `, "", 1) },
+		"gone.png":   func(s string) string { return strings.Replace(s, "dangle.png", "gone.png", 1) },
+	} {
+		if packs, err := Load(files(change), ""); len(packs) != 0 || err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("loaded %d pets with %v, want an error with %q", len(packs), err, want)
+		}
+	}
+}
+
+// A state's clip with Once plays a single time and holds its first frame until the state changes.
+func TestStateClipPlaysOnce(t *testing.T) {
+	pack := dot(t)
+	for i := range pack.Policy.Rules {
+		if pack.Policy.Rules[i].ID == "busy" {
+			pack.Policy.Rules[i].Once = true
+			pack.Policy.byID["busy"] = pack.Policy.Rules[i]
+		}
+	}
+	var state *core.Signal[string]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		state = core.NewSignal(cx, "busy")
+		p := New(cx, pack, Options{State: state.Get})
+		cx.Post(p.Start)
+		return p.View()
+	}, linux)
+	app.Load("id:sheet1", strip)
+	app.Advance(1100 * time.Millisecond)
+	app.Load("id:sheet0", strip)
+	app.Advance(330 * time.Millisecond)
+	if got, f := sheetSource(app, "sheet0"), frameOf(app, "sheet0"); got != "busy" || f == 0 {
+		t.Fatalf("the state shows frame %d of %q", f, got)
+	}
+	app.Advance(1500 * time.Millisecond)
+	for range 20 {
+		app.Advance(110 * time.Millisecond)
+		if f := frameOf(app, "sheet0"); f != 0 {
+			t.Fatalf("played out, the clip goes on to frame %d", f)
+		}
+	}
+	app.Post(func() { state.Set("") })
+	app.Settle()
+	if got := sheetSource(app, "sheet1"); got != "idle" {
+		t.Fatalf("after the state = %q, want the idle", got)
+	}
+}
+
+// A pet with a label is a button to assistive technology, by the name its signals give it now.
+func TestLabel(t *testing.T) {
+	var name *core.Signal[string]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		name = core.NewSignal(cx, "Dot, idle")
+		return New(cx, dot(t), Options{Label: name.Get}).View()
+	}, linux)
+	app.Post(func() { name.Set("Dot, working") })
+	app.Settle()
+	if p := app.Find("id:body").Props; p.Role != core.RoleButton || p.Label != "Dot, working" {
+		t.Fatalf("the pet is a %v called %q", p.Role, p.Label)
+	}
+}
+
+// The pet moves onto a screen that is left as its own goes, and returns with it.
+func TestFollowsItsScreen(t *testing.T) {
+	screen := func(x core.Points, main bool) core.DisplayInfo {
+		b := core.Bounds{Origin: core.Point{X: x}, Size: core.Size{Width: 1000, Height: 800}}
+		return core.DisplayInfo{Main: main, Frame: b, VisibleFrame: b}
+	}
+	env := core.Environment{OS: core.OSLinux, Displays: []core.DisplayInfo{screen(0, true), screen(1000, false)}}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		p := New(cx, dot(t), Options{Window: true, Place: &core.Point{X: 1500, Y: 300}})
+		cx.Post(p.Start)
+		return p.View()
+	}, nsgotest.Environment(env))
+	at := func() core.Point {
+		var p core.Point
+		for _, w := range app.Window {
+			if w.Action == nsgotest.WindowSetFrame {
+				p = core.Point{X: w.Frame.X, Y: w.Frame.Y}
+			}
+		}
+		return p
+	}
+	if got := at(); got != (core.Point{X: 1500, Y: 300}) {
+		t.Fatalf("starts at %v", got)
+	}
+	both := env.Displays
+	env.Displays = both[:1]
+	app.SetEnvironment(env)
+	app.Settle()
+	if got := at(); got != (core.Point{X: 1000 - dot(t).Width, Y: 300}) {
+		t.Fatalf("without its screen it is at %v", got)
+	}
+	env.Displays = both
+	app.SetEnvironment(env)
+	app.Settle()
+	if got := at(); got != (core.Point{X: 1500, Y: 300}) {
+		t.Fatalf("with its screen back it is at %v", got)
 	}
 }

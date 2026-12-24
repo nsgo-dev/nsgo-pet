@@ -2,7 +2,9 @@ package pet
 
 import (
 	"fmt"
+	"io/fs"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -31,6 +33,18 @@ func (r Rule) checkSheet() error {
 		return fmt.Errorf("animations.json: %q has no frame %d to hold still on", r.ID, r.Still)
 	}
 	return nil
+}
+
+// image is the sheet at src, a path as clipSource gives it.
+func (p *Pack) image(src string) core.ImageSource {
+	if p.art == nil || src == "" {
+		return core.ImageSource{URI: src}
+	}
+	data, err := fs.ReadFile(p.art, strings.TrimPrefix(src, "/sheets/"))
+	if err != nil {
+		log.Printf("clip %s: %v", src, err)
+	}
+	return core.ImageSource{Data: data}
 }
 
 // sheetView plays a sprite sheet over its parent's box, contained in it as a video is: a timer moves the image from frame to frame and nothing draws between them.
@@ -106,7 +120,7 @@ func (v sheetView) Render(cx *core.Scope) core.Node {
 	}
 	return core.View{Style: fill(), OnLayout: func(b core.Bounds) { box.Set(b.Size) }, Children: []core.Node{core.View{
 		Style: core.Style{Position: core.Absolute, Overflow: core.Hidden}, StyleFunc: contained, Children: []core.Node{core.Image{
-			SourceFunc: func() core.ImageSource { return core.ImageSource{URI: source.Get()} },
+			SourceFunc: func() core.ImageSource { return v.pack.image(source.Get()) },
 			ResizeMode: core.Stretch,
 			Style:      core.Style{Position: core.Absolute, Top: core.Pt(0), Height: core.Pct(100)},
 			StyleFunc: func() core.Style {

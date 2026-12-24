@@ -107,7 +107,22 @@ pet.Options{
 }
 ```
 
-`Place` 和 `OnPlace` 让宠物的窗口在用户上次放的位置打开。
+规则里带 `Once` 的动画，在对应状态里只播一次，然后停住，比如构建完成时的欢呼。
+
+`Place` 和 `OnPlace` 让宠物的窗口在用户上次放的位置打开，`Label` 是辅助功能读出的宠物名称。
+
+如果有些构建（比如手机版）不想带上宠物，就不要放进应用资源，而是在带构建约束的 Go 文件里嵌入，再用空的 base 加载。这种方式只支持[帧图](packs.md#帧图)宠物包：
+
+```go
+//go:embed all:pets
+var files embed.FS
+
+pets, err := fs.Sub(files, "pets")
+if err != nil {
+	return nil, err
+}
+return pet.Load(pets, "")
+```
 
 想让动画跟着用户在你应用里做的事走，而不是看前台是哪个应用，就传入 `Options.Context`：
 

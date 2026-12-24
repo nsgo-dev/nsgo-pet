@@ -35,6 +35,8 @@ type Rule struct {
 	RestMs  int `json:"RestMs"`
 	Repeat  int `json:"Repeat"`
 	Still   int `json:"Still"`
+	// Once has the clip play a single time where it stands for the host's state, and then hold the frame it ends on, a sheet's first or a video's last, for as long as the state lasts.
+	Once bool `json:"Once"`
 }
 
 // Context is what weights depend on besides the rules: the local time and what the user is doing.
