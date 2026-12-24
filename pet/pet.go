@@ -674,11 +674,12 @@ func (p *Pet) pan(e core.PanEvent) {
 		p.move = nil
 		p.play(p.policy.Find(p.pack.Clips.Drag), phaseDrag, false)
 	case core.GestureChanged:
-		if p.opts.Window {
-			p.dropped = &core.Point{X: p.from.X + e.ScreenPosition.X - p.grab.X, Y: p.from.Y + e.ScreenPosition.Y - p.grab.Y}
-			p.setFrame(desktop.WindowFrame{X: p.dropped.X, Y: p.dropped.Y, Move: true})
-		}
+		p.dragTo(e)
 	case core.GestureEnded, core.GestureCancelled:
+		// A flick may end without a step between.
+		if e.Phase == core.GestureEnded && e.Translation != (core.Point{}) {
+			p.dragTo(e)
+		}
 		p.dragging = false
 		p.playIdle()
 		if p.dropped != nil {
@@ -688,6 +689,15 @@ func (p *Pet) pan(e core.PanEvent) {
 			}
 		}
 	}
+}
+
+// dragTo takes the pet's window to where the pointer is by now.
+func (p *Pet) dragTo(e core.PanEvent) {
+	if !p.opts.Window {
+		return
+	}
+	p.dropped = &core.Point{X: p.from.X + e.ScreenPosition.X - p.grab.X, Y: p.from.Y + e.ScreenPosition.Y - p.grab.Y}
+	p.setFrame(desktop.WindowFrame{X: p.dropped.X, Y: p.dropped.Y, Move: true})
 }
 
 // Act plays an event now, and the next one an event interval later.

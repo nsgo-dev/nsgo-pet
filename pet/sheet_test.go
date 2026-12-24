@@ -430,4 +430,8 @@ func TestDragFollowsThePointer(t *testing.T) {
 	if len(placed) != 1 || placed[0] != (core.Point{X: 500, Y: 300}) {
 		t.Fatalf("dragged 400 to the left and 200 up from 900, 500 the pet went to %v", placed)
 	}
+	app.Pan("id:body", core.Point{X: 60, Y: 40})
+	if len(placed) != 2 || placed[1] != (core.Point{X: 560, Y: 340}) {
+		t.Fatalf("flicked 60 to the right and 40 down the pet went to %v", placed)
+	}
 }
