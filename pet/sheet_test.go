@@ -411,8 +411,23 @@ func TestPaintedPetTakesThePointer(t *testing.T) {
 		t.Fatalf("a press on the sheet reached the host %d times", pressed)
 	}
 	// Both sheets sit in a box as wide as the pet, which clips them.
-	left := func(id string) core.Points { return app.FindMounted("id:"+id).Bounds().Origin.X }
+	left := func(id string) core.Points { return app.FindMounted("id:" + id).Bounds().Origin.X }
 	if shown, waiting := left("sheet1"), left("sheet0"); shown != 0 || waiting > -pack.Width {
 		t.Fatalf("the sheet that shows starts at %v, the one that waits at %v", shown, waiting)
+	}
+}
+
+// A drag takes the window as far as the pointer goes on the screen, however late the platform reports the window's own frame.
+func TestDragFollowsThePointer(t *testing.T) {
+	var placed []core.Point
+	b := core.Bounds{Size: core.Size{Width: 1440, Height: 800}}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		p := New(cx, dot(t), Options{Window: true, Place: &core.Point{X: 900, Y: 500}, OnPlace: func(at core.Point) { placed = append(placed, at) }})
+		cx.Post(p.Start)
+		return p.View()
+	}, nsgotest.Environment(core.Environment{OS: core.OSLinux, Displays: []core.DisplayInfo{{Main: true, Frame: b, VisibleFrame: b}}}))
+	app.Pan("id:body", core.Point{X: -100, Y: -50}, core.Point{X: -250, Y: -120}, core.Point{X: -400, Y: -200})
+	if len(placed) != 1 || placed[0] != (core.Point{X: 500, Y: 300}) {
+		t.Fatalf("dragged 400 to the left and 200 up from 900, 500 the pet went to %v", placed)
 	}
 }
