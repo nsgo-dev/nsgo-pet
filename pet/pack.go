@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -21,7 +22,7 @@ type Pack struct {
 	Group  string      `json:"group"`
 	Width  core.Points `json:"width"`
 	Height core.Points `json:"height"`
-	// Body is where the pet's body is in its clips, in percent of the frame: only there does the pet take the pointer.
+	// Body is where the pet's body is in its clips, in percent of the frame: only there does the pet take the pointer. A pack of sheets that gives none takes it where its sheets are painted.
 	Body struct {
 		Left, Top, Width, Height float32
 	} `json:"body"`
@@ -84,6 +85,11 @@ func LoadDir(dir string) ([]*Pack, error) {
 		return nil, err
 	}
 	return Load(os.DirFS(abs), filepath.ToSlash(abs))
+}
+
+// painted reports whether the pet takes the pointer by its sheets' pixels rather than in a body.
+func (p *Pack) painted() bool {
+	return (p.Body.Width <= 0 || p.Body.Height <= 0) && !slices.ContainsFunc(p.Policy.Rules, func(r Rule) bool { return !r.sheet() })
 }
 
 // sheets is the directory dir keeps its clips in, once every one of them is there and a sheet.

@@ -391,3 +391,28 @@ func TestFollowsItsScreen(t *testing.T) {
 		t.Fatalf("with its screen back it is at %v", got)
 	}
 }
+
+// Without a body in its manifest a pet of sheets takes the pointer by the pixels of the sheet that shows, and the one that waits is out of the way.
+func TestPaintedPetTakesThePointer(t *testing.T) {
+	pack := dot(t)
+	pack.Body.Width = 0
+	pressed := 0
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		p := New(cx, pack, Options{OnPress: func() { pressed++ }})
+		cx.Post(p.Start)
+		return p.View()
+	}, linux)
+	app.Load("id:sheet1", strip)
+	if a := app.FindMounted("id:sheet1").Image.HitTestAlpha; a <= 0 {
+		t.Fatalf("the sheet takes the pointer from an opacity of %v", a)
+	}
+	app.Press("id:sheet1")
+	if pressed != 1 {
+		t.Fatalf("a press on the sheet reached the host %d times", pressed)
+	}
+	// Both sheets sit in a box as wide as the pet, which clips them.
+	left := func(id string) core.Points { return app.FindMounted("id:"+id).Bounds().Origin.X }
+	if shown, waiting := left("sheet1"), left("sheet0"); shown != 0 || waiting > -pack.Width {
+		t.Fatalf("the sheet that shows starts at %v, the one that waits at %v", shown, waiting)
+	}
+}

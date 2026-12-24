@@ -118,11 +118,13 @@ func (v sheetView) Render(cx *core.Scope) core.Node {
 		scale := min(b.Width/w, b.Height/h)
 		return core.Style{Width: core.Pt(w * scale), Height: core.Pt(h * scale), Left: core.Pt((b.Width - w*scale) / 2), Top: core.Pt((b.Height - h*scale) / 2)}
 	}
-	return core.View{Style: fill(), OnLayout: func(b core.Bounds) { box.Set(b.Size) }, Children: []core.Node{core.View{
-		Style: core.Style{Position: core.Absolute, Overflow: core.Hidden}, StyleFunc: contained, Children: []core.Node{core.Image{
+	return core.View{PointerEvents: core.PointerEventsBoxNone, Style: fill(), OnLayout: func(b core.Bounds) { box.Set(b.Size) }, Children: []core.Node{core.View{
+		PointerEvents: core.PointerEventsBoxNone, Style: core.Style{Position: core.Absolute, Overflow: core.Hidden}, StyleFunc: contained, Children: []core.Node{core.Image{
 			SourceFunc: func() core.ImageSource { return v.pack.image(source.Get()) },
 			ResizeMode: core.Stretch,
-			Style:      core.Style{Position: core.Absolute, Top: core.Pt(0), Height: core.Pct(100)},
+			// Faint edges and shadows let the pointer through.
+			HitTestAlpha: .1,
+			Style:        core.Style{Position: core.Absolute, Top: core.Pt(0), Height: core.Pct(100)},
 			StyleFunc: func() core.Style {
 				r, _ := v.clip()
 				return core.Style{Width: core.Pct(100 * float32(max(r.Frames, 1))), Left: core.Pct(-100 * float32(frame.Get()))}
