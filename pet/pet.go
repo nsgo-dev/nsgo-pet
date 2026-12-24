@@ -68,6 +68,10 @@ type Pet struct {
 	dragging bool
 	// dropped is where the drag moved the window last, which the platform may not have reported back yet, nil before it moved.
 	dropped *core.Point
+	// from is where the window was as the user took hold of the pet, and grab where on the screen that was.
+	from, grab core.Point
+	// at is where the window was last sent.
+	at core.Point
 	// home is where the host or the user put the window, also while its screen is gone, nil for the corner.
 	home *core.Point
 }
@@ -553,7 +557,7 @@ func (p *Pet) progress(position time.Duration) {
 
 func (p *Pet) moveTo(x core.Points) {
 	f := desktop.Frame(p.cx)
-	desktop.SetWindowFrame(p.cx, desktop.WindowFrame{X: x, Y: f.Y, Move: true})
+	p.setFrame(desktop.WindowFrame{X: x, Y: f.Y, Move: true})
 }
 
 // screen is the visible frame of the display the window is on, the main display's when none holds its center.
@@ -593,7 +597,7 @@ func (p *Pet) PlaceAtCorner() {
 	if s.Size.Width == 0 {
 		return
 	}
-	desktop.SetWindowFrame(p.cx, desktop.WindowFrame{
+	p.setFrame(desktop.WindowFrame{
 		X: s.Origin.X + s.Size.Width - p.pack.Width - 24, Y: s.Origin.Y + s.Size.Height - p.pack.Height,
 		Move: true, Width: p.pack.Width, Height: p.pack.Height,
 	})
@@ -611,7 +615,7 @@ func (p *Pet) PlaceAt(at core.Point) {
 		at.X = max(s.Origin.X, min(at.X, s.Origin.X+s.Size.Width-p.pack.Width))
 		at.Y = max(s.Origin.Y, min(at.Y, s.Origin.Y+s.Size.Height-p.pack.Height))
 	}
-	desktop.SetWindowFrame(p.cx, desktop.WindowFrame{X: at.X, Y: at.Y, Move: true, Width: p.pack.Width, Height: p.pack.Height})
+	p.setFrame(desktop.WindowFrame{X: at.X, Y: at.Y, Move: true, Width: p.pack.Width, Height: p.pack.Height})
 }
 
 // followScreens puts the window back where it belongs as the screens change, such as when the one it stood on goes.
@@ -647,7 +651,13 @@ func (p *Pet) click() {
 	}
 }
 
-// pan drags the pet: the pointer's place in the window is where it was pressed plus the translation, so moving the window by the translation keeps the pet under the pointer. A pet in the host's view dangles where it is.
+// setFrame sends the window to f.
+func (p *Pet) setFrame(f desktop.WindowFrame) {
+	p.at = core.Point{X: f.X, Y: f.Y}
+	desktop.SetWindowFrame(p.cx, f)
+}
+
+// pan drags the pet: the window goes as far as the pointer did on the screen since the press. Its own frame does not say how far that is, as the platform reports it only after the window moved. A pet in the host's view dangles where it is.
 func (p *Pet) pan(e core.PanEvent) {
 	if p.phase == phaseExit {
 		return
@@ -655,13 +665,18 @@ func (p *Pet) pan(e core.PanEvent) {
 	switch e.Phase {
 	case core.GestureBegan:
 		p.dragging, p.dropped = true, nil
+		p.from = p.at
+		if f := desktop.Frame(p.cx); f.Move {
+			p.from = core.Point{X: f.X, Y: f.Y}
+		}
+		// The pan begins some points after the press, which the window catches up on.
+		p.grab = core.Point{X: e.ScreenPosition.X - e.Translation.X, Y: e.ScreenPosition.Y - e.Translation.Y}
 		p.move = nil
 		p.play(p.policy.Find(p.pack.Clips.Drag), phaseDrag, false)
 	case core.GestureChanged:
 		if p.opts.Window {
-			f := desktop.Frame(p.cx)
-			p.dropped = &core.Point{X: f.X + e.Translation.X, Y: f.Y + e.Translation.Y}
-			desktop.SetWindowFrame(p.cx, desktop.WindowFrame{X: p.dropped.X, Y: p.dropped.Y, Move: true})
+			p.dropped = &core.Point{X: p.from.X + e.ScreenPosition.X - p.grab.X, Y: p.from.Y + e.ScreenPosition.Y - p.grab.Y}
+			p.setFrame(desktop.WindowFrame{X: p.dropped.X, Y: p.dropped.Y, Move: true})
 		}
 	case core.GestureEnded, core.GestureCancelled:
 		p.dragging = false

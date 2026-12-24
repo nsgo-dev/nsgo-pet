@@ -11,3 +11,7 @@
 
 - Use less CPU while the pointer is far from the pet.
 - Breaking: Move the engine module to `github.com/nsgo-dev/nsgo-pet/pet`, following the repository's new name.
+
+### Fixed
+
+- Keep the pet under the pointer while it is dragged quickly.
