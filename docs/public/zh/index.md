@@ -15,7 +15,7 @@ nsgo-pet 会在你的桌面上放一只会动的小宠物。它浮在其他窗�
 | Windows | 安装程序（`-setup.exe`） |
 | Linux | Debian 包、Arch 包或 AppImage |
 
-它们都在 [Releases 页面](https://github.com/nsgo-dev/nspet/releases)。
+它们都在 [Releases 页面](https://github.com/nsgo-dev/nsgo-pet/releases)。
 
 在 Linux 上，动画通过 GStreamer 的 bad 插件（`gstreamer1.0-plugins-bad`）播放。Debian 包和 Arch 包会替你装好；用 AppImage 时，请从你的发行版安装它们。
 

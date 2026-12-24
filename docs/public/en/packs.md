@@ -5,7 +5,7 @@ group: Developers
 order: 40
 ---
 
-A pack is a folder of clips and the rules that choose them, so a new pet for your app needs no code. Put each pack in a folder named after its ID, under your app's `resources/pets/` or the directory you load. [nsgo-pet's own packs](https://github.com/nsgo-dev/nspet/tree/main/resources/pets) are complete examples.
+A pack is a folder of clips and the rules that choose them, so a new pet for your app needs no code. Put each pack in a folder named after its ID, under your app's `resources/pets/` or the directory you load. [nsgo-pet's own packs](https://github.com/nsgo-dev/nsgo-pet/tree/main/resources/pets) are complete examples.
 
 ## Layout
 
@@ -15,9 +15,10 @@ A pack is a folder of clips and the rules that choose them, so a new pet for you
 | `animations.json` | Every clip and when it plays, in [Big Blue Fish's format](https://github.com/Bai-Cute/big-blue-fish-desktop-pet/blob/75cd217568e713a7de8812f65dad7072798a8b70/code/BigBlueFish.Windows/assets/fish/animations.json) |
 | `webm/<clip>.webm` | Each clip as VP9 with alpha, for Linux and Windows |
 | `mov/<clip>.mov` | The same clip as HEVC with alpha, for macOS, whose player opens no WebM |
+| `sheets/<clip>.png` | A sprite sheet, for a clip whose rule has `Frames`: PNG or WebP, on every platform |
 | `NOTICE.md` | Where the pet comes from, its authors and its license |
 
-Both clip forms exist because no single format with alpha plays on every platform's player. The engine picks the form by OS and never transcodes, so a pack's clips ship in both forms or not at all.
+Both clip forms exist because no single format with alpha plays on every platform's player. The engine picks the form by OS and never transcodes, so a pack's videos ship in both forms or not at all.
 
 ## pet.json
 
@@ -57,6 +58,24 @@ Both clip forms exist because no single format with alpha plays on every platfor
 
 `Disabled` clips never play by chance, but your app can still play them by ID, which is how it maps its own states onto clips.
 
+## Sprite sheets
+
+A clip can be an image of its frames side by side instead of two videos, which suits short, drawn motion: one small file plays everywhere, with no GStreamer plugins on Linux or libvpx on Windows. Give its rule these fields and put `File` in `sheets/`:
+
+```json
+{ "Id": "idle", "File": "idle.png", "Pool": "Idle", "Weight": 100, "Frames": 12, "FrameMs": 110, "RestMs": 3000 }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `Frames` | How many frames the image holds, each of the pack's proportions |
+| `FrameMs` | How long each frame shows |
+| `Repeat` | How many times the frames play before the clip ends, once without it |
+| `RestMs` | How long the first frame is held after them; a resting pet draws nothing |
+| `Still` | The frame shown instead, counted from 0, where the user asked for less motion |
+
+Draw frames at twice the pack's size, and keep the image within 8192 pixels, the widest some graphics cards take. A pack can mix sheets and videos.
+
 ## Making clips
 
 Clips need a transparent background. From PNG frames with alpha:
@@ -66,7 +85,7 @@ ffmpeg -framerate 24 -i frames/%04d.png -c:v libvpx-vp9 -pix_fmt yuva420p -b:v 0
 ffmpeg -c:v libvpx-vp9 -i webm/idle.webm -an -c:v hevc_videotoolbox -alpha_quality 0.75 -q:v 60 -tag:v hvc1 -pix_fmt bgra mov/idle.mov
 ```
 
-nsgo-pet's converters in [`tools/`](https://github.com/nsgo-dev/nspet/tree/main/tools) write a whole pack, both clip forms and both JSON files; run them from a clone of nsgo-pet, with `go run ./tools/<tool> -h` for their flags.
+nsgo-pet's converters in [`tools/`](https://github.com/nsgo-dev/nsgo-pet/tree/main/tools) write a whole pack, both clip forms and both JSON files; run them from a clone of nsgo-pet, with `go run ./tools/<tool> -h` for their flags.
 
 | Tool | Input |
 | --- | --- |

@@ -38,7 +38,7 @@ type Pack struct {
 	Source  string `json:"source"`
 	License string `json:"license"`
 
-	// Base is where the pet's mov and webm directories play from: an "asset:" path in the app's resources or a file path.
+	// Base is where the pet's sheets, mov and webm directories play from: an "asset:" path in the app's resources or a file path.
 	Base   string  `json:"-"`
 	Policy *Policy `json:"-"`
 }

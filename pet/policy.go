@@ -29,6 +29,12 @@ type Rule struct {
 	WorkWeight     float64  `json:"WorkWeight"`
 	MoveKind       string   `json:"MoveKind"`
 	HourParity     int      `json:"HourParity"`
+	// Frames makes the clip a sprite sheet of that many frames side by side in File, an image in the pack's sheets directory, instead of a video. Each frame shows for FrameMs milliseconds; the frames play Repeat times, once when 0, and then the first is held for RestMs. Still is the frame shown instead where the user asked for less motion.
+	Frames  int `json:"Frames"`
+	FrameMs int `json:"FrameMs"`
+	RestMs  int `json:"RestMs"`
+	Repeat  int `json:"Repeat"`
+	Still   int `json:"Still"`
 }
 
 // Context is what weights depend on besides the rules: the local time and what the user is doing.
@@ -54,6 +60,9 @@ func NewPolicy(data []byte) (*Policy, error) {
 	for _, r := range rules {
 		if _, dup := p.byID[r.ID]; dup {
 			return nil, fmt.Errorf("animations.json: %q twice", r.ID)
+		}
+		if err := r.checkSheet(); err != nil {
+			return nil, err
 		}
 		p.byID[r.ID] = r
 	}

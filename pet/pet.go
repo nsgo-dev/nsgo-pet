@@ -4,6 +4,7 @@ package pet
 import (
 	"log"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,13 @@ type Options struct {
 	Menu func() []core.MenuItem
 	// Context is what the clips' weights depend on besides the time, such as whether the user is coding or working; its Now is the clock's when zero. Nil reads whether an editor or a terminal is the app in front.
 	Context func() Context
+	// State names the clip that stands for what the host is doing, such as a build running, waiting or failed, "" for nothing: while it holds, the pet plays that clip over and over in place of its idles and events, and it changes at once as the signals State reads do. A clip the pack lacks counts as nothing.
+	State func() string
+	// OnPress runs as the user clicks the pet, beside its click reaction.
+	OnPress func()
+	// Place is where the pet's window goes at the start, moved onto a screen when none holds it; nil is the corner, as PlaceAtCorner. OnPlace hears where the user dragged it, for the host to save.
+	Place   *core.Point
+	OnPlace func(core.Point)
 	// Rand chooses the clips; nil seeds one from the clock.
 	Rand *rand.Rand
 }
@@ -47,6 +55,8 @@ type Pet struct {
 	phase     string
 	nextEvent time.Time
 	lastDaily string
+	// state is the clip of the host's state, "" without one.
+	state string
 	// left runs once the exit clip ends, nil before Leave.
 	left func()
 
@@ -54,6 +64,8 @@ type Pet struct {
 	move *movement
 	// dragging is whether the user holds the pet.
 	dragging bool
+	// dropped is where the drag moved the window last, which the platform may not have reported back yet, nil before it moved.
+	dropped *core.Point
 }
 
 // movement walks the window from start to end while a clip with a MoveKind plays, and back to origin after.
@@ -72,7 +84,7 @@ func New(cx *core.Scope, pack *Pack, opts Options) *Pet {
 	}
 	p := &Pet{cx: cx, pack: pack, opts: opts, policy: pack.Policy, rnd: rnd, front: core.NewSignal(cx, 0), pending: core.NewSignal(cx, -1)}
 	for i := range p.slots {
-		p.slots[i] = &slot{src: core.NewSignal(cx, ""), mirrored: core.NewSignal(cx, false), ref: &core.Ref{}}
+		p.slots[i] = &slot{src: core.NewSignal(cx, ""), rule: core.NewSignal(cx, Rule{}), run: core.NewSignal(cx, 0), mirrored: core.NewSignal(cx, false), ref: &core.Ref{}}
 	}
 	return p
 }
@@ -86,7 +98,22 @@ func (p *Pet) Start() {
 		desktop.SetWindowLevel(p.cx, desktop.WindowLevelFloating)
 		desktop.SetWindowWorkspaces(p.cx, desktop.WindowWorkspacesAll)
 		desktop.SetWindowPointerEvents(p.cx, desktop.WindowPointerPainted)
-		p.PlaceAtCorner()
+		if p.opts.Place != nil {
+			p.PlaceAt(*p.opts.Place)
+		} else {
+			p.PlaceAtCorner()
+		}
+	}
+	if p.opts.State != nil {
+		first := true
+		p.cx.Effect(func() {
+			id := p.opts.State()
+			changed := id != p.state && !first
+			p.state, first = id, false
+			if changed {
+				p.cx.Untrack(p.stateChanged)
+			}
+		})
 	}
 	p.play(p.policy.Find(p.pack.Clips.Greeting), phaseStartup, false)
 }
@@ -121,8 +148,11 @@ func fill() core.Style {
 	return core.Style{Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0)}
 }
 
-// clipSource is where this platform's clips are: HEVC with alpha on macOS, whose player opens no WebM, VP9 with alpha in WebM elsewhere, which Windows decodes itself (clipPlayer).
+// clipSource is where this platform's clips are: a sprite sheet, one image for every platform, or a video: HEVC with alpha on macOS, whose player opens no WebM, VP9 with alpha in WebM elsewhere, which Windows decodes itself (clipPlayer).
 func clipSource(cx *core.Scope, pack *Pack, r Rule) string {
+	if r.sheet() {
+		return pack.Base + "/sheets/" + r.File
+	}
 	name := strings.TrimSuffix(r.File, ".webm")
 	switch cx.Env().OS() {
 	case core.OSMacOS:
@@ -148,6 +178,19 @@ func (v ClipView) Render(cx *core.Scope) core.Node {
 		return core.View{Class: v.Class, Style: v.Style, TestID: v.TestID}
 	}
 	src := clipSource(cx, v.Pack, r)
+	if r.sheet() {
+		run := core.NewSignal(cx, 0)
+		return core.View{Class: v.Class, Style: v.Style, Children: []core.Node{sheetView{
+			clip:       func() (Rule, string) { return r, src },
+			pack:       v.Pack,
+			run:        run.Get,
+			paused:     func() bool { return false },
+			onLoad:     func() {},
+			onProgress: func(time.Duration) {},
+			onEnd:      func() { run.Set(run.GetUntracked() + 1) },
+			testID:     v.TestID,
+		}}}
+	}
 	if cx.Env().OS() != core.OSWindows {
 		return core.Video{Source: src, Repeat: true, Muted: true, ResizeMode: core.Contain, Class: v.Class, Style: v.Style, Label: v.Pack.Name, TestID: v.TestID}
 	}
@@ -170,7 +213,10 @@ func (v ClipView) Render(cx *core.Scope) core.Node {
 
 // slot is one of two players: the next clip loads in the hidden one and shows once it has a picture, so the pet never blinks out between clips.
 type slot struct {
-	src      *core.Signal[string]
+	src *core.Signal[string]
+	// rule is the clip src is of, and run counts how often a sheet started again.
+	rule     *core.Signal[Rule]
+	run      *core.Signal[int]
 	mirrored *core.Signal[bool]
 	ref      *core.Ref
 	// player plays the clips on Windows instead of a video, nil elsewhere.
@@ -206,12 +252,39 @@ func (s *slot) view(p *Pet, i int) core.Node {
 			p.finished()
 		}
 	}
+	// A pack mounts only the players its clips need, so one of sheets opens no video.
+	if !slices.ContainsFunc(p.policy.Rules, Rule.sheet) {
+		return s.video(p, i, s.src.Get, paused, style, loaded, progress, ended)
+	}
+	players := []core.Node{sheetView{
+		clip: func() (Rule, string) {
+			if r := s.rule.Get(); r.sheet() {
+				return r, s.src.Get()
+			}
+			return Rule{}, ""
+		},
+		run: s.run.Get, paused: paused, onLoad: loaded, onProgress: progress, onEnd: ended, pack: p.pack, testID: sheetIDs[i],
+	}}
+	if slices.ContainsFunc(p.policy.Rules, func(r Rule) bool { return !r.sheet() }) {
+		source := func() string {
+			if s.rule.Get().sheet() {
+				return ""
+			}
+			return s.src.Get()
+		}
+		players = append(players, s.video(p, i, source, paused, fill, loaded, progress, ended))
+	}
+	return core.View{StyleFunc: style, Children: players}
+}
+
+// video is the slot's player of the clips that are videos.
+func (s *slot) video(p *Pet, i int, source func() string, paused func() bool, style func() core.Style, loaded func(), progress func(time.Duration), ended func()) core.Node {
 	failed := func(err error) { log.Printf("clip %s: %v", s.src.GetUntracked(), err) }
 	if p.cx.Env().OS() == core.OSWindows {
-		return clipView{src: s.src.Get, paused: paused, style: style, onLoad: loaded, onProgress: progress, onEnd: ended, onError: failed, player: &s.player, label: p.pack.Name, testID: slotIDs[i]}
+		return clipView{src: source, paused: paused, style: style, onLoad: loaded, onProgress: progress, onEnd: ended, onError: failed, player: &s.player, label: p.pack.Name, testID: slotIDs[i]}
 	}
 	return core.Video{
-		SourceFunc:       s.src.Get,
+		SourceFunc:       source,
 		PausedFunc:       paused,
 		Muted:            true,
 		ResizeMode:       core.Contain,
@@ -229,6 +302,10 @@ func (s *slot) view(p *Pet, i int) core.Node {
 
 // rewind plays the slot's clip again from the start and says whether the slot may show at once. A video seeks in the player it has open; Windows' player reads and decodes the clip again, and until its first frame is up shows the frame it last showed, so the slot waits for the load as for a new clip.
 func (s *slot) rewind() (now bool) {
+	if s.rule.GetUntracked().sheet() {
+		s.run.Set(s.run.GetUntracked() + 1)
+		return true
+	}
 	if s.player != nil {
 		s.player.restart()
 		return false
@@ -239,6 +316,9 @@ func (s *slot) rewind() (now bool) {
 
 // slotIDs name the two players for tests.
 var slotIDs = [2]string{"slot0", "slot1"}
+
+// sheetIDs name the two players' sprite sheets for tests.
+var sheetIDs = [2]string{"sheet0", "sheet1"}
 
 // Phases of what the pet is doing, as Big Blue Fish names them.
 const (
@@ -292,6 +372,8 @@ func (p *Pet) play(r Rule, phase string, mirrored bool) {
 	back := 1 - front
 	s := p.slots[back]
 	s.mirrored.Set(mirrored)
+	// Two clips may share an image and differ in how they play it.
+	s.rule.Set(r)
 	if s.src.GetUntracked() == src {
 		// The hidden player has this clip already: play it again from the start and show it.
 		if s.rewind() {
@@ -308,10 +390,27 @@ func (p *Pet) play(r Rule, phase string, mirrored bool) {
 
 func (p *Pet) choose(pool string) (Rule, bool) { return p.policy.Choose(pool, p.context(), p.rnd) }
 
+// playIdle plays what the pet does between events: the clip of the host's state, or an idle without one.
 func (p *Pet) playIdle() {
+	if r := p.policy.Find(p.state); r.ID != "" {
+		p.play(r, phaseIdle, false)
+		return
+	}
 	if r, ok := p.choose("Idle"); ok {
 		p.play(r, phaseIdle, false)
 	}
+}
+
+// stateChanged shows the host's new state at once, except on a pet that is leaving or that the user holds, which shows it as it is let go.
+func (p *Pet) stateChanged() {
+	if p.phase == phaseExit || p.dragging {
+		return
+	}
+	if p.phase == phaseStartup {
+		p.nextEvent = time.Now().Add(p.eventInterval())
+	}
+	p.move = nil
+	p.playIdle()
 }
 
 // eventInterval is the time between events, 40 seconds unless the pet says otherwise.
@@ -329,7 +428,10 @@ func (p *Pet) finished() {
 		p.left()
 		return
 	case phaseDrag:
-		// Hold the last pose until the pet is let go.
+		// Hold the last pose until the pet is let go; a sheet, which ends on its first frame, dangles on.
+		if s := p.slots[p.front.GetUntracked()]; s.rule.GetUntracked().sheet() {
+			s.rewind()
+		}
 		return
 	case phaseOutbound:
 		if m := p.move; m != nil {
@@ -364,7 +466,7 @@ func (p *Pet) mustChoose(pool string) Rule {
 
 // boundary picks the next clip between clips, as Big Blue Fish's AnimationBoundary.
 func (p *Pet) boundary() {
-	if p.dragging {
+	if p.dragging || p.policy.Find(p.state).ID != "" {
 		p.playIdle()
 		return
 	}
@@ -388,7 +490,9 @@ func (p *Pet) boundary() {
 
 // startEvent plays an event, walking the window for one with a MoveKind.
 func (p *Pet) startEvent(r Rule) {
-	if r.MoveKind == "" || !p.opts.Window {
+	// Where motion is reduced a sheet stands still, so the window does too.
+	still := r.sheet() && core.Untracked(p.cx, p.cx.Env().ReduceMotion)
+	if r.MoveKind == "" || !p.opts.Window || still {
 		p.play(r, phaseEvent, false)
 		return
 	}
@@ -414,7 +518,12 @@ func (p *Pet) progress(position time.Duration) {
 	if m.rule.MoveKind == "Run" {
 		lead, tail = 1.75, 4.8
 	}
-	fraction := min(max((position.Seconds()-lead)/(10-lead-tail), 0), 1)
+	length := 10.0
+	if m.rule.sheet() {
+		// A sheet's frames walk all the way.
+		lead, tail, length = 0, 0, m.rule.motion().Seconds()
+	}
+	fraction := min(max((position.Seconds()-lead)/(length-lead-tail), 0), 1)
 	p.moveTo(m.start + (m.end-m.start)*core.Points(fraction))
 }
 
@@ -426,7 +535,10 @@ func (p *Pet) moveTo(x core.Points) {
 // screen is the visible frame of the display the window is on, the main display's when none holds its center.
 func (p *Pet) screen() core.Bounds {
 	f := desktop.Frame(p.cx)
-	center := core.Point{X: f.X + f.Width/2, Y: f.Y + f.Height/2}
+	return p.screenAt(core.Point{X: f.X + f.Width/2, Y: f.Y + f.Height/2})
+}
+
+func (p *Pet) screenAt(center core.Point) core.Bounds {
 	var main core.Bounds
 	for _, d := range p.cx.Env().Displays() {
 		if d.Frame.Contains(center) {
@@ -462,7 +574,23 @@ func (p *Pet) PlaceAtCorner() {
 	})
 }
 
+// PlaceAt sizes the pet's window for the pet and puts its top left corner at at, or as near as the whole pet shows on the screen; without Options.Window it does nothing.
+func (p *Pet) PlaceAt(at core.Point) {
+	if !p.opts.Window {
+		return
+	}
+	s := p.screenAt(core.Point{X: at.X + p.pack.Width/2, Y: at.Y + p.pack.Height/2})
+	if s.Size.Width > 0 {
+		at.X = max(s.Origin.X, min(at.X, s.Origin.X+s.Size.Width-p.pack.Width))
+		at.Y = max(s.Origin.Y, min(at.Y, s.Origin.Y+s.Size.Height-p.pack.Height))
+	}
+	desktop.SetWindowFrame(p.cx, desktop.WindowFrame{X: at.X, Y: at.Y, Move: true, Width: p.pack.Width, Height: p.pack.Height})
+}
+
 func (p *Pet) click() {
+	if p.opts.OnPress != nil && p.phase != phaseExit {
+		p.opts.OnPress()
+	}
 	if p.phase == phaseExit || p.phase == phaseStartup {
 		return
 	}
@@ -479,17 +607,21 @@ func (p *Pet) pan(e core.PanEvent) {
 	}
 	switch e.Phase {
 	case core.GestureBegan:
-		p.dragging = true
+		p.dragging, p.dropped = true, nil
 		p.move = nil
 		p.play(p.policy.Find(p.pack.Clips.Drag), phaseDrag, false)
 	case core.GestureChanged:
 		if p.opts.Window {
 			f := desktop.Frame(p.cx)
-			desktop.SetWindowFrame(p.cx, desktop.WindowFrame{X: f.X + e.Translation.X, Y: f.Y + e.Translation.Y, Move: true})
+			p.dropped = &core.Point{X: f.X + e.Translation.X, Y: f.Y + e.Translation.Y}
+			desktop.SetWindowFrame(p.cx, desktop.WindowFrame{X: p.dropped.X, Y: p.dropped.Y, Move: true})
 		}
 	case core.GestureEnded, core.GestureCancelled:
 		p.dragging = false
 		p.playIdle()
+		if p.dropped != nil && p.opts.OnPlace != nil {
+			p.opts.OnPlace(*p.dropped)
+		}
 	}
 }
 

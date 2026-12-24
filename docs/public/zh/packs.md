@@ -5,7 +5,7 @@ group: 开发者
 order: 40
 ---
 
-宠物包是一个文件夹，装着动画和挑选它们的规则，所以给你的应用新增一只宠物不需要写代码。每个宠物包放在以其 ID 命名的文件夹里，位于应用的 `resources/pets/` 或你加载的目录下。[nsgo-pet 自己的宠物包](https://github.com/nsgo-dev/nspet/tree/main/resources/pets)就是完整的示例。
+宠物包是一个文件夹，装着动画和挑选它们的规则，所以给你的应用新增一只宠物不需要写代码。每个宠物包放在以其 ID 命名的文件夹里，位于应用的 `resources/pets/` 或你加载的目录下。[nsgo-pet 自己的宠物包](https://github.com/nsgo-dev/nsgo-pet/tree/main/resources/pets)就是完整的示例。
 
 ## 结构
 
@@ -15,9 +15,10 @@ order: 40
 | `animations.json` | 所有动画及其播放时机，采用[大蓝鱼的格式](https://github.com/Bai-Cute/big-blue-fish-desktop-pet/blob/75cd217568e713a7de8812f65dad7072798a8b70/code/BigBlueFish.Windows/assets/fish/animations.json) |
 | `webm/<clip>.webm` | 每段动画的带透明通道 VP9 版本，供 Linux 和 Windows 使用 |
 | `mov/<clip>.mov` | 同一段动画的带透明通道 HEVC 版本，供 macOS 使用，它的播放器打不开 WebM |
+| `sheets/<动画>.png` | 帧图，用于规则里写了 `Frames` 的动画：PNG 或 WebP，所有平台通用 |
 | `NOTICE.md` | 宠物的来源、作者和许可证 |
 
-之所以要两种格式，是因为没有哪一种带透明通道的格式能在所有平台的播放器上播放。引擎按操作系统挑选格式，从不转码，所以宠物包的动画要么两种格式都有，要么都不带。
+之所以要两种格式，是因为没有哪一种带透明通道的格式能在所有平台的播放器上播放。引擎按操作系统挑选格式，从不转码，所以宠物包的视频动画要么两种格式都有，要么都不带。
 
 ## pet.json
 
@@ -57,6 +58,24 @@ order: 40
 
 `Disabled` 动画不会被随机播放，但你的应用仍可以按 ID 播放它们，应用就是这样把自己的状态对应到动画上的。
 
+## 帧图
+
+动画也可以不用两份视频，而是一张把各帧并排放在一起的图，适合手绘的短动作：一个小文件就能在所有平台播放，Linux 不需要 GStreamer 插件，Windows 不需要 libvpx。在规则里加上这些字段，把 `File` 放进 `sheets/`：
+
+```json
+{ "Id": "idle", "File": "idle.png", "Pool": "Idle", "Weight": 100, "Frames": 12, "FrameMs": 110, "RestMs": 3000 }
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `Frames` | 图里有几帧，每帧与宠物包的宽高比一致 |
+| `FrameMs` | 每帧显示多久 |
+| `Repeat` | 各帧播放几遍后动画才结束，不写就是一遍 |
+| `RestMs` | 播完后停在第一帧多久；停住的宠物不做任何绘制 |
+| `Still` | 用户要求减弱动态效果时改为显示哪一帧，从 0 数起 |
+
+每帧按宠物包尺寸的两倍来画，整张图不要宽过 8192 像素，这是部分显卡能接受的上限。一个宠物包里可以同时有帧图和视频。
+
 ## 制作动画
 
 动画需要透明背景。从带透明通道的 PNG 帧制作：
@@ -66,7 +85,7 @@ ffmpeg -framerate 24 -i frames/%04d.png -c:v libvpx-vp9 -pix_fmt yuva420p -b:v 0
 ffmpeg -c:v libvpx-vp9 -i webm/idle.webm -an -c:v hevc_videotoolbox -alpha_quality 0.75 -q:v 60 -tag:v hvc1 -pix_fmt bgra mov/idle.mov
 ```
 
-nsgo-pet 在 [`tools/`](https://github.com/nsgo-dev/nspet/tree/main/tools) 里的转换器会写出整个宠物包，包括两种格式的动画和两个 JSON 文件；在 nsgo-pet 的克隆里运行它们，参数见 `go run ./tools/<工具> -h`。
+nsgo-pet 在 [`tools/`](https://github.com/nsgo-dev/nsgo-pet/tree/main/tools) 里的转换器会写出整个宠物包，包括两种格式的动画和两个 JSON 文件；在 nsgo-pet 的克隆里运行它们，参数见 `go run ./tools/<工具> -h`。
 
 | 工具 | 输入 |
 | --- | --- |
