@@ -4,6 +4,7 @@
 - Play sprite sheets as clips, on every platform and without GStreamer plugins or libvpx.
 - Let a host's state hold a clip for as long as it lasts, hear clicks and keep the pet's place.
 - Load pets of sprite sheets from an `embed.FS`, play a state's clip only once, and name the pet for screen readers.
+- Let a pet of sprite sheets take clicks exactly where it is drawn, on macOS and Windows.
 - Bring the pet back onto a screen when the one it stood on goes away.
 
 ### Changed

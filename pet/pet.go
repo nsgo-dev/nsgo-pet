@@ -135,23 +135,29 @@ func (p *Pet) View() core.Node {
 	if !p.opts.Window {
 		st = core.Style{Width: core.Pt(p.pack.Width), Height: core.Pt(p.pack.Height), FlexShrink: core.NoShrink}
 	}
+	players := []core.Node{p.slots[0].view(p, 0), p.slots[1].view(p, 1)}
+	body := core.View{
+		TestID:    "body",
+		Role:      role,
+		LabelFunc: p.opts.Label,
+		OnPress:   func(core.PressEvent) { p.click() },
+		OnContextMenu: func(e core.ContextMenuEvent) {
+			if p.opts.Menu != nil {
+				desktop.PopupMenu(p.cx, p.opts.Menu(), e.Position, nil)
+			}
+		},
+		OnPan: p.pan,
+	}
+	if p.pack.painted() {
+		body.PointerEvents, body.Style, body.Children = core.PointerEventsBoxNone, fill(), players
+		return core.View{PointerEvents: core.PointerEventsBoxNone, Style: st, Children: []core.Node{body}}
+	}
+	body.Style = core.Style{Position: core.Absolute, Left: core.Pct(b.Left), Top: core.Pct(b.Top), Width: core.Pct(b.Width), Height: core.Pct(b.Height)}
 	return core.View{Style: st, Children: []core.Node{
 		// The players take no pointer: a video counts as drawn over its whole box, where the pet fills only part of it.
-		core.View{PointerEvents: core.PointerEventsNone, Style: fill(), Children: []core.Node{p.slots[0].view(p, 0), p.slots[1].view(p, 1)}},
+		core.View{PointerEvents: core.PointerEventsNone, Style: fill(), Children: players},
 		// The pet's body takes the presses, the drags and the right clicks; the rest of the window lets the pointer through. Pointer hit testing by the clip's alpha is NSGo's #599.
-		core.View{
-			TestID:    "body",
-			Role:      role,
-			LabelFunc: p.opts.Label,
-			Style:     core.Style{Position: core.Absolute, Left: core.Pct(b.Left), Top: core.Pct(b.Top), Width: core.Pct(b.Width), Height: core.Pct(b.Height)},
-			OnPress:   func(core.PressEvent) { p.click() },
-			OnContextMenu: func(e core.ContextMenuEvent) {
-				if p.opts.Menu != nil {
-					desktop.PopupMenu(p.cx, p.opts.Menu(), e.Position, nil)
-				}
-			},
-			OnPan: p.pan,
-		},
+		body,
 	}}
 }
 
@@ -242,6 +248,9 @@ func (s *slot) view(p *Pet, i int) core.Node {
 		st.Opacity = core.Alpha(0)
 		if p.front.Get() == i {
 			st.Opacity = core.Alpha(1)
+		} else if p.pack.painted() {
+			// Unseen it would still take the pointer.
+			st.Left, st.Right = core.Pt(-2*p.pack.Width), core.Pt(2*p.pack.Width)
 		}
 		if s.mirrored.Get() {
 			st.Transform = core.Transform{ScaleX: -1}
@@ -286,7 +295,7 @@ func (s *slot) view(p *Pet, i int) core.Node {
 		}
 		players = append(players, s.video(p, i, source, paused, fill, loaded, progress, ended))
 	}
-	return core.View{StyleFunc: style, Children: players}
+	return core.View{PointerEvents: core.PointerEventsBoxNone, StyleFunc: style, Children: players}
 }
 
 // video is the slot's player of the clips that are videos.

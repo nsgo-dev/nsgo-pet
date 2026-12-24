@@ -42,7 +42,7 @@ Both clip forms exist because no single format with alpha plays on every platfor
 }
 ```
 
-`body` is a rectangle in percent of the frame. Only there does the pet take the pointer, so clicks elsewhere in a transparent window reach the window below. `clips` names the clips the pet plays outside the pools: on start, on leaving, while dragged, as the fallback idle, and once a day at `dailyHour`. A manifest naming a clip that `animations.json` lacks fails to load.
+`body` is a rectangle in percent of the frame. Only there does the pet take the pointer, so clicks elsewhere in a transparent window reach the window below. Leave it out in a pack of [sprite sheets](#sprite-sheets) to have the pet take the pointer exactly where it is drawn, on macOS and Windows. `clips` names the clips the pet plays outside the pools: on start, on leaving, while dragged, as the fallback idle, and once a day at `dailyHour`. A manifest naming a clip that `animations.json` lacks fails to load.
 
 ## animations.json
 
