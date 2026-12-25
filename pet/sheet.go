@@ -40,10 +40,28 @@ func (p *Pack) image(src string) core.ImageSource {
 	if p.art == nil || src == "" {
 		return core.ImageSource{URI: src}
 	}
-	data, err := fs.ReadFile(p.art, strings.TrimPrefix(src, "/sheets/"))
+	name := strings.TrimPrefix(src, "/sheets/")
+	p.artMu.RLock()
+	data, ok := p.artCache[name]
+	p.artMu.RUnlock()
+	if ok {
+		return core.ImageSource{Data: data}
+	}
+	data, err := fs.ReadFile(p.art, name)
 	if err != nil {
 		log.Printf("clip %s: %v", src, err)
+		return core.ImageSource{}
 	}
+	p.artMu.Lock()
+	if p.artCache == nil {
+		p.artCache = make(map[string][]byte)
+	}
+	if existing, exists := p.artCache[name]; exists {
+		data = existing
+	} else {
+		p.artCache[name] = data
+	}
+	p.artMu.Unlock()
 	return core.ImageSource{Data: data}
 }
 

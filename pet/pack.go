@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -44,7 +45,9 @@ type Pack struct {
 	Policy *Policy `json:"-"`
 
 	// art holds the sheets of a pack without a Base, nil for one that plays from its Base.
-	art fs.FS
+	art      fs.FS
+	artMu    sync.RWMutex
+	artCache map[string][]byte
 }
 
 // Load reads every pet in fsys, each a directory at its top holding pet.json and animations.json, in the order of their IDs; base is where fsys's directories play from, such as "asset:pets" for resources/pets. With an empty base the pets play from fsys itself, such as an embed.FS that only some of the app's builds carry; their clips are then all sheets, as a video needs a path to play from. A pet that fails to load is left out, and the error names each one; the error is nil when every pet loads, and says so when none does.
