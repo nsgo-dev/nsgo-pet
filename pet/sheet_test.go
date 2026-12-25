@@ -1,8 +1,12 @@
 package pet
 
 import (
+	"bytes"
+	"io/fs"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -433,5 +437,95 @@ func TestDragFollowsThePointer(t *testing.T) {
 	app.Pan("id:body", core.Point{X: 60, Y: 40})
 	if len(placed) != 2 || placed[1] != (core.Point{X: 560, Y: 340}) {
 		t.Fatalf("flicked 60 to the right and 40 down the pet went to %v", placed)
+	}
+}
+
+type countingFS struct {
+	fs.FS
+	opens atomic.Int64
+}
+
+func (c *countingFS) Open(name string) (fs.File, error) {
+	c.opens.Add(1)
+	return c.FS.Open(name)
+}
+
+func TestPackImageCachesEmbeddedSheet(t *testing.T) {
+	idleData := []byte("fake-idle-webp-bytes")
+	hopData := []byte("fake-hop-webp-bytes")
+	mfs := fstest.MapFS{
+		"idle.webp": &fstest.MapFile{Data: idleData},
+		"hop.webp":  &fstest.MapFile{Data: hopData},
+	}
+	cfs := &countingFS{FS: mfs}
+	p := &Pack{art: cfs}
+
+	first := p.image("/sheets/idle.webp")
+	second := p.image("/sheets/idle.webp")
+	if !bytes.Equal(first.Data, idleData) || !bytes.Equal(second.Data, idleData) {
+		t.Fatalf("unexpected sheet data: %q / %q", first.Data, second.Data)
+	}
+	if &first.Data[0] != &second.Data[0] {
+		t.Fatal("second image call returned a freshly copied slice instead of cached bytes")
+	}
+	if got := cfs.opens.Load(); got != 1 {
+		t.Fatalf("opens = %d, want 1", got)
+	}
+
+	hop := p.image("/sheets/hop.webp")
+	if !bytes.Equal(hop.Data, hopData) {
+		t.Fatalf("hop data = %q, want %q", hop.Data, hopData)
+	}
+	if got := cfs.opens.Load(); got != 2 {
+		t.Fatalf("opens after second sheet = %d, want 2", got)
+	}
+
+	// Missing sheet is not cached.
+	missing := p.image("/sheets/missing.webp")
+	if len(missing.Data) != 0 {
+		t.Fatalf("missing sheet returned %d bytes", len(missing.Data))
+	}
+	mfs["missing.webp"] = &fstest.MapFile{Data: []byte("appeared")}
+	found := p.image("/sheets/missing.webp")
+	if string(found.Data) != "appeared" {
+		t.Fatalf("missing sheet was cached on error: got %q", found.Data)
+	}
+
+	// Concurrent reads are race-free.
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				s := p.image("/sheets/idle.webp")
+				if !bytes.Equal(s.Data, idleData) {
+					t.Errorf("concurrent read mismatch")
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func BenchmarkPackImageEmbedded(b *testing.B) {
+	sheetBytes := make([]byte, 512*1024)
+	for i := range sheetBytes {
+		sheetBytes[i] = byte(i)
+	}
+	p := &Pack{
+		art: fstest.MapFS{
+			"idle.webp": &fstest.MapFile{Data: sheetBytes},
+		},
+	}
+	// Prime once so the benchmark measures repeated clip transitions.
+	_ = p.image("/sheets/idle.webp")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		src := p.image("/sheets/idle.webp")
+		if len(src.Data) != len(sheetBytes) {
+			b.Fatalf("got %d bytes", len(src.Data))
+		}
 	}
 }
