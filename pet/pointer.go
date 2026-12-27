@@ -28,23 +28,25 @@ func (p *Pet) watchPointer() {
 		}
 		looking := true
 		p.cx.Cleanup(func() { looking = false })
+		getFrame := func() desktop.WindowFrame { return desktop.Frame(p.cx) }
 		var look func()
+		onCursor := func(at core.Point, ok bool) {
+			if !looking {
+				return
+			}
+			d := distance(core.Untracked(p.cx, getFrame), at)
+			if ok && !p.dragging && d > nearBy {
+				set(desktop.WindowPointerNone)
+			} else {
+				set(desktop.WindowPointerPainted)
+			}
+			// Where nothing says where the pointer is, the window goes on finding out by itself.
+			if ok {
+				p.cx.AfterFunc(lookAgain(d), look)
+			}
+		}
 		look = func() {
-			desktop.CursorPoint(p.cx, func(at core.Point, ok bool) {
-				if !looking {
-					return
-				}
-				d := distance(core.Untracked(p.cx, func() desktop.WindowFrame { return desktop.Frame(p.cx) }), at)
-				if ok && !p.dragging && d > nearBy {
-					set(desktop.WindowPointerNone)
-				} else {
-					set(desktop.WindowPointerPainted)
-				}
-				// Where nothing says where the pointer is, the window goes on finding out by itself.
-				if ok {
-					p.cx.AfterFunc(lookAgain(d), look)
-				}
-			})
+			desktop.CursorPoint(p.cx, onCursor)
 		}
 		look()
 	})
@@ -57,6 +59,12 @@ func distance(f desktop.WindowFrame, at core.Point) core.Points {
 	}
 	dx := max(f.X-at.X, at.X-f.X-f.Width, 0)
 	dy := max(f.Y-at.Y, at.Y-f.Y-f.Height, 0)
+	if dx == 0 {
+		return dy
+	}
+	if dy == 0 {
+		return dx
+	}
 	return core.Points(math.Hypot(float64(dx), float64(dy)))
 }
 

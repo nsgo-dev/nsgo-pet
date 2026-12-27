@@ -4,7 +4,6 @@ package pet
 import (
 	"log"
 	"math/rand/v2"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -54,9 +53,9 @@ type Pet struct {
 	// front is the slot that shows, pending the one loading the next clip, -1 for none.
 	front, pending *core.Signal[int]
 
-	phase     string
-	nextEvent time.Time
-	lastDaily string
+	phase        string
+	nextEvent    time.Time
+	lastDailyDay int32
 	// state is the clip of the host's state, "" without one.
 	state string
 	// left runs once the exit clip ends, nil before Leave.
@@ -67,13 +66,15 @@ type Pet struct {
 	// dragging is whether the user holds the pet.
 	dragging bool
 	// dropped is where the drag moved the window last, which the platform may not have reported back yet, nil before it moved.
-	dropped *core.Point
+	dropped    *core.Point
+	droppedPos core.Point
 	// from is where the window was as the user took hold of the pet, and grab where on the screen that was.
 	from, grab core.Point
 	// at is where the window was last sent.
 	at core.Point
 	// home is where the host or the user put the window, also while its screen is gone, nil for the corner.
-	home *core.Point
+	home    *core.Point
+	homePos core.Point
 }
 
 // movement walks the window from start to end while a clip with a MoveKind plays, and back to origin after.
@@ -81,6 +82,8 @@ type movement struct {
 	rule       Rule
 	origin     core.Point
 	start, end core.Points
+	lastX      core.Points
+	hasLastX   bool
 	mirrored   bool
 }
 
@@ -175,12 +178,13 @@ func clipSource(cx *core.Scope, pack *Pack, r Rule) string {
 	if r.sheet() {
 		return pack.Base + "/sheets/" + r.File
 	}
-	name := strings.TrimSuffix(r.File, ".webm")
-	switch cx.Env().OS() {
-	case core.OSMacOS:
-		return pack.Base + "/mov/" + name + ".mov"
+	if cx.Env().OS() == core.OSMacOS {
+		return pack.Base + "/mov/" + strings.TrimSuffix(r.File, ".webm") + ".mov"
 	}
-	return pack.Base + "/webm/" + name + ".webm"
+	if strings.HasSuffix(r.File, ".webm") {
+		return pack.Base + "/webm/" + r.File
+	}
+	return pack.Base + "/webm/" + r.File + ".webm"
 }
 
 // ClipView plays one of a pack's clips over and over, muted and contained in its box, as a host's list of pets previews each: in a core.Video, or on Windows in the engine's own decoder, as the pet plays its clips there. A clip the pack lacks shows nothing.
@@ -278,7 +282,7 @@ func (s *slot) view(p *Pet, i int) core.Node {
 		}
 	}
 	// A pack mounts only the players its clips need, so one of sheets opens no video.
-	if !slices.ContainsFunc(p.policy.Rules, Rule.sheet) {
+	if !p.policy.hasSheets() {
 		return s.video(p, i, s.src.Get, paused, style, loaded, progress, ended)
 	}
 	players := []core.Node{sheetView{
@@ -290,7 +294,7 @@ func (s *slot) view(p *Pet, i int) core.Node {
 		},
 		run: s.run.Get, paused: paused, onLoad: loaded, onProgress: progress, onEnd: ended, pack: p.pack, testID: sheetIDs[i],
 	}}
-	if slices.ContainsFunc(p.policy.Rules, func(r Rule) bool { return !r.sheet() }) {
+	if p.policy.hasVideos() {
 		source := func() string {
 			if s.rule.Get().sheet() {
 				return ""
@@ -372,18 +376,26 @@ func (p *Pet) context() Context {
 	return c
 }
 
-// codingApps are editors and terminals by bundle ID or the start of one, with Windows' and Linux's executable and desktop names.
-var codingApps = []string{
-	"com.microsoft.VSCode", "com.apple.dt.Xcode", "com.jetbrains.", "dev.zed.Zed", "com.todesktop.230313mzl4w4u92",
-	"com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.", "com.mitchellh.ghostty", "net.kovidgoyal.kitty",
-	"code", "Code.exe", "idea", "WindowsTerminal.exe", "org.gnome.Terminal",
-}
-
+// isCodingApp reports whether id is an editor or terminal bundle ID, prefix, or executable path.
 func isCodingApp(id string) bool {
-	for _, c := range codingApps {
-		if id == c || strings.HasSuffix(c, ".") && strings.HasPrefix(id, c) || strings.HasSuffix(id, `\`+c) || strings.HasSuffix(id, "/"+c) {
-			return true
+	if id == "" {
+		return false
+	}
+	if strings.HasPrefix(id, "com.jetbrains.") || strings.HasPrefix(id, "dev.warp.") {
+		return true
+	}
+	base := id
+	for i := len(id) - 1; i >= 0; i-- {
+		if id[i] == '/' || id[i] == '\\' {
+			base = id[i+1:]
+			break
 		}
+	}
+	switch base {
+	case "com.microsoft.VSCode", "com.apple.dt.Xcode", "com.jetbrains.", "dev.zed.Zed", "com.todesktop.230313mzl4w4u92",
+		"com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.", "com.mitchellh.ghostty", "net.kovidgoyal.kitty",
+		"code", "Code.exe", "idea", "WindowsTerminal.exe", "org.gnome.Terminal":
+		return true
 	}
 	return false
 }
@@ -469,7 +481,7 @@ func (p *Pet) finished() {
 		}
 	case phaseBetweenMoves:
 		if m := p.move; m != nil {
-			m.start, m.end = m.end, m.origin.X
+			m.start, m.end, m.hasLastX = m.end, m.origin.X, false
 			p.play(m.rule, phaseReturn, !m.mirrored)
 			return
 		}
@@ -499,9 +511,11 @@ func (p *Pet) boundary() {
 		return
 	}
 	now := time.Now()
-	if c := p.pack.Clips; c.Daily != "" {
-		if day := now.Format(time.DateOnly); now.Hour() == c.DailyHour && p.lastDaily != day {
-			p.lastDaily = day
+	if c := p.pack.Clips; c.Daily != "" && now.Hour() == c.DailyHour {
+		y, m, d := now.Date()
+		day := int32(y*10000 + int(m)*100 + d)
+		if p.lastDailyDay != day {
+			p.lastDailyDay = day
 			p.play(p.policy.Find(c.Daily), phaseDaily, false)
 			return
 		}
@@ -552,7 +566,12 @@ func (p *Pet) progress(position time.Duration) {
 		lead, tail, length = 0, 0, m.rule.motion().Seconds()
 	}
 	fraction := min(max((position.Seconds()-lead)/(length-lead-tail), 0), 1)
-	p.moveTo(m.start + (m.end-m.start)*core.Points(fraction))
+	x := m.start + (m.end-m.start)*core.Points(fraction)
+	if m.hasLastX && m.lastX == x {
+		return
+	}
+	m.lastX, m.hasLastX = x, true
+	p.moveTo(x)
 }
 
 func (p *Pet) moveTo(x core.Points) {
@@ -608,8 +627,8 @@ func (p *Pet) PlaceAt(at core.Point) {
 	if !p.opts.Window {
 		return
 	}
-	home := at
-	p.home = &home
+	p.homePos = at
+	p.home = &p.homePos
 	s := p.screenAt(core.Point{X: at.X + p.pack.Width/2, Y: at.Y + p.pack.Height/2})
 	if s.Size.Width > 0 {
 		at.X = max(s.Origin.X, min(at.X, s.Origin.X+s.Size.Width-p.pack.Width))
@@ -683,9 +702,10 @@ func (p *Pet) pan(e core.PanEvent) {
 		p.dragging = false
 		p.playIdle()
 		if p.dropped != nil {
-			p.home = p.dropped
+			p.homePos = *p.dropped
+			p.home = &p.homePos
 			if p.opts.OnPlace != nil {
-				p.opts.OnPlace(*p.dropped)
+				p.opts.OnPlace(p.homePos)
 			}
 		}
 	}
@@ -696,8 +716,9 @@ func (p *Pet) dragTo(e core.PanEvent) {
 	if !p.opts.Window {
 		return
 	}
-	p.dropped = &core.Point{X: p.from.X + e.ScreenPosition.X - p.grab.X, Y: p.from.Y + e.ScreenPosition.Y - p.grab.Y}
-	p.setFrame(desktop.WindowFrame{X: p.dropped.X, Y: p.dropped.Y, Move: true})
+	p.droppedPos = core.Point{X: p.from.X + e.ScreenPosition.X - p.grab.X, Y: p.from.Y + e.ScreenPosition.Y - p.grab.Y}
+	p.dropped = &p.droppedPos
+	p.setFrame(desktop.WindowFrame{X: p.droppedPos.X, Y: p.droppedPos.Y, Move: true})
 }
 
 // Act plays an event now, and the next one an event interval later.

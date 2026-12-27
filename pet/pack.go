@@ -8,7 +8,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"sync"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -46,8 +45,12 @@ type Pack struct {
 
 	// art holds the sheets of a pack without a Base, nil for one that plays from its Base.
 	art      fs.FS
-	artMu    sync.RWMutex
-	artCache map[string][]byte
+	artCache *sheetCache
+}
+
+type sheetCache struct {
+	mu   sync.RWMutex
+	data map[string][]byte
 }
 
 // Load reads every pet in fsys, each a directory at its top holding pet.json and animations.json, in the order of their IDs; base is where fsys's directories play from, such as "asset:pets" for resources/pets. With an empty base the pets play from fsys itself, such as an embed.FS that only some of the app's builds carry; their clips are then all sheets, as a video needs a path to play from. A pet that fails to load is left out, and the error names each one; the error is nil when every pet loads, and says so when none does.
@@ -70,6 +73,7 @@ func Load(fsys fs.FS, base string) ([]*Pack, error) {
 				errs = append(errs, fmt.Errorf("%s: %w", dir, err))
 				continue
 			}
+			p.artCache = &sheetCache{data: make(map[string][]byte)}
 		} else {
 			p.Base = base + "/" + dir
 		}
@@ -92,7 +96,7 @@ func LoadDir(dir string) ([]*Pack, error) {
 
 // painted reports whether the pet takes the pointer by its sheets' pixels rather than in a body.
 func (p *Pack) painted() bool {
-	return (p.Body.Width <= 0 || p.Body.Height <= 0) && !slices.ContainsFunc(p.Policy.Rules, func(r Rule) bool { return !r.sheet() })
+	return (p.Body.Width <= 0 || p.Body.Height <= 0) && !p.Policy.hasVideos()
 }
 
 // sheets is the directory dir keeps its clips in, once every one of them is there and a sheet.

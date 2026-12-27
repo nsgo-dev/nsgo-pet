@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -35,15 +36,30 @@ func (r Rule) checkSheet() error {
 	return nil
 }
 
+var fallbackArtCaches sync.Map // *Pack -> *sheetCache
+
+func fallbackSheetCache(p *Pack) *sheetCache {
+	if v, ok := fallbackArtCaches.Load(p); ok {
+		return v.(*sheetCache)
+	}
+	c := &sheetCache{data: make(map[string][]byte)}
+	v, _ := fallbackArtCaches.LoadOrStore(p, c)
+	return v.(*sheetCache)
+}
+
 // image is the sheet at src, a path as clipSource gives it.
 func (p *Pack) image(src string) core.ImageSource {
 	if p.art == nil || src == "" {
 		return core.ImageSource{URI: src}
 	}
+	cache := p.artCache
+	if cache == nil {
+		cache = fallbackSheetCache(p)
+	}
 	name := strings.TrimPrefix(src, "/sheets/")
-	p.artMu.RLock()
-	data, ok := p.artCache[name]
-	p.artMu.RUnlock()
+	cache.mu.RLock()
+	data, ok := cache.data[name]
+	cache.mu.RUnlock()
 	if ok {
 		return core.ImageSource{Data: data}
 	}
@@ -52,16 +68,16 @@ func (p *Pack) image(src string) core.ImageSource {
 		log.Printf("clip %s: %v", src, err)
 		return core.ImageSource{}
 	}
-	p.artMu.Lock()
-	if p.artCache == nil {
-		p.artCache = make(map[string][]byte)
+	cache.mu.Lock()
+	if cache.data == nil {
+		cache.data = make(map[string][]byte)
 	}
-	if existing, exists := p.artCache[name]; exists {
+	if existing, exists := cache.data[name]; exists {
 		data = existing
 	} else {
-		p.artCache[name] = data
+		cache.data[name] = data
 	}
-	p.artMu.Unlock()
+	cache.mu.Unlock()
 	return core.ImageSource{Data: data}
 }
 
@@ -84,6 +100,7 @@ type sheetView struct {
 func (v sheetView) Render(cx *core.Scope) core.Node {
 	frame := core.NewSignal(cx, 0)
 	source := core.NewMemo(cx, func() string { _, src := v.clip(); return src })
+	frames := core.NewMemo(cx, func() int { r, _ := v.clip(); return max(r.Frames, 1) })
 	// loaded is the source whose image is up: a clip starts with its first visible frame.
 	loaded := core.NewSignal(cx, "")
 	playing := core.NewMemo(cx, func() bool {
@@ -100,35 +117,49 @@ func (v sheetView) Render(cx *core.Scope) core.Node {
 		v.run()
 		// Where motion is reduced, the frame that says the clip by itself stands for as long as the clip would play.
 		still := cx.Env().ReduceMotion()
-		frame.Set(0)
 		if still {
 			frame.Set(r.Still)
+		} else {
+			frame.Set(0)
 		}
 		if !r.sheet() || !playing.Get() {
 			return
 		}
-		end := func() { cx.AfterFunc(time.Duration(r.RestMs)*time.Millisecond, v.onEnd) }
+		rest := time.Duration(r.RestMs) * time.Millisecond
+		end := func() {
+			if rest == 0 {
+				v.onEnd()
+				return
+			}
+			cx.AfterFunc(rest, v.onEnd)
+		}
 		if still {
 			cx.AfterFunc(r.motion(), end)
 			return
 		}
-		at := 0
+		pace := r.pace()
+		steps := r.steps()
+		frameCount := r.Frames
+		at, cur := 0, 0
 		// Each frame is due from the clip's start, so that late timers do not add up and slow the clip.
 		start := cx.Now()
-		wait := func(fn func()) { cx.AfterFunc(max(start.Add(r.pace()*time.Duration(at+1)).Sub(cx.Now()), 0), fn) }
 		var step func()
 		step = func() {
 			at++
 			// The clip rests on its first frame.
-			frame.Set(at % r.Frames)
-			v.onProgress(r.pace() * time.Duration(at))
-			if at == r.steps() {
+			cur++
+			if cur == frameCount {
+				cur = 0
+			}
+			frame.Set(cur)
+			v.onProgress(pace * time.Duration(at))
+			if at == steps {
 				end()
 				return
 			}
-			wait(step)
+			cx.AfterFunc(max(start.Add(pace*time.Duration(at+1)).Sub(cx.Now()), 0), step)
 		}
-		wait(step)
+		cx.AfterFunc(max(start.Add(pace).Sub(cx.Now()), 0), step)
 	})
 	box := core.NewSignal(cx, core.Size{})
 	contained := func() core.Style {
@@ -144,8 +175,7 @@ func (v sheetView) Render(cx *core.Scope) core.Node {
 			HitTestAlpha: .1,
 			Style:        core.Style{Position: core.Absolute, Top: core.Pt(0), Height: core.Pct(100)},
 			StyleFunc: func() core.Style {
-				r, _ := v.clip()
-				return core.Style{Width: core.Pct(100 * float32(max(r.Frames, 1))), Left: core.Pct(-100 * float32(frame.Get()))}
+				return core.Style{Width: core.Pct(100 * float32(frames.Get())), Left: core.Pct(-100 * float32(frame.Get()))}
 			},
 			OnLoad: func(core.Size) {
 				loaded.Set(source.GetUntracked())

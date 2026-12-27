@@ -25,12 +25,18 @@ type clipPlayer struct {
 	onError    func(error)
 
 	source string
+	// cachedSource and cachedClip keep the demuxed clip for source so restart
+	// (looping previews or replayed slots) avoids re-reading and re-demuxing.
+	cachedSource string
+	cachedClip   *clip
 	// load counts the loads, so a frame a stopped decoder posted late is dropped.
 	load   int
 	cancel context.CancelFunc
 	// free are the buffers the decoder may write the next frames into, ready the frames it decoded in order and that wait for their time.
-	free  chan *image.RGBA
-	ready []readyFrame
+	free      chan *image.RGBA
+	ready     [clipBuffers]readyFrame
+	readyHead int
+	readyLen  int
 	// shown is the buffer on screen, given back to the decoder once the next frame shows: the core copies a buffer in the commit that carries it, and a later frame replaces one that has not been committed yet.
 	shown     *image.RGBA
 	shownLoad int
@@ -43,6 +49,7 @@ type clipPlayer struct {
 	position        time.Duration
 	lastProgress    time.Duration
 	stopTimer       func() bool
+	onTick          func()
 }
 
 // readyFrame is a decoded frame and when it shows.
@@ -78,7 +85,10 @@ func (v clipView) Render(cx *core.Scope) core.Node {
 	*v.player = pl
 	cx.Effect(func() { pl.open(v.src()) })
 	cx.Effect(func() { pl.setPaused(v.paused()) })
-	cx.Cleanup(pl.stop)
+	cx.Cleanup(func() {
+		pl.stop()
+		pl.cachedSource, pl.cachedClip = "", nil
+	})
 	frame := func() core.ImageSource {
 		v := pl.version.Get()
 		if pl.shown == nil {
@@ -97,6 +107,12 @@ func (pl *clipPlayer) open(source string) {
 	// The first tick reports the start.
 	pl.position, pl.lastProgress, pl.duration = 0, -clipProgressInterval, 0
 	pl.load++
+	var cached *clip
+	if source != "" && source == pl.cachedSource {
+		cached = pl.cachedClip
+	} else {
+		pl.cachedSource, pl.cachedClip = "", nil
+	}
 	if source == "" {
 		return
 	}
@@ -104,7 +120,7 @@ func (pl *clipPlayer) open(source string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	pl.cancel = cancel
 	pl.free = make(chan *image.RGBA, clipBuffers)
-	go pl.decode(ctx, load, pl.free, clipPath(source))
+	go pl.decode(ctx, load, pl.free, source, clipPath(source), cached)
 }
 
 // restart plays the clip again from its start, as a seek to 0 does a video's.
@@ -120,7 +136,8 @@ func (pl *clipPlayer) stop() {
 		pl.stopTimer()
 		pl.stopTimer = nil
 	}
-	pl.ready = nil
+	pl.ready = [clipBuffers]readyFrame{}
+	pl.readyHead, pl.readyLen = 0, 0
 }
 
 func (pl *clipPlayer) setPaused(paused bool) {
@@ -167,8 +184,8 @@ func (pl *clipPlayer) now() time.Duration {
 	return pl.cx.Now().Sub(pl.start)
 }
 
-// decode runs on a goroutine of its own: it reads and demuxes the clip, then decodes its frames in order into the free buffers and posts each to the graph, until the clip ends or ctx is cancelled.
-func (pl *clipPlayer) decode(ctx context.Context, load int, free chan *image.RGBA, path string) {
+// decode runs on a goroutine of its own: it reads and demuxes the clip (unless cached from an earlier load of the same source), then decodes its frames in order into the free buffers and posts each to the graph, until the clip ends or ctx is cancelled.
+func (pl *clipPlayer) decode(ctx context.Context, load int, free chan *image.RGBA, source, path string, cached *clip) {
 	fail := func(err error) {
 		pl.cx.Post(func() {
 			if load == pl.load {
@@ -176,15 +193,20 @@ func (pl *clipPlayer) decode(ctx context.Context, load int, free chan *image.RGB
 			}
 		})
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		fail(err)
-		return
-	}
-	c, err := demuxClip(data)
-	if err != nil {
-		fail(err)
-		return
+	c := cached
+	fresh := false
+	if c == nil {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			fail(err)
+			return
+		}
+		c, err = demuxClip(data)
+		if err != nil {
+			fail(err)
+			return
+		}
+		fresh = true
 	}
 	color, err := newVP9Decoder()
 	if err != nil {
@@ -230,7 +252,17 @@ func (pl *clipPlayer) decode(ctx context.Context, load int, free chan *image.RGB
 		}
 		p.toRGBA(buf, a)
 		at := f.at
-		pl.cx.Post(func() { pl.deliver(load, readyFrame{at: at, buf: buf}) })
+		var cacheClip *clip
+		if fresh {
+			cacheClip = c
+			fresh = false
+		}
+		pl.cx.Post(func() {
+			if cacheClip != nil && load == pl.load {
+				pl.cachedSource, pl.cachedClip = source, cacheClip
+			}
+			pl.deliver(load, readyFrame{at: at, buf: buf})
+		})
 	}
 	pl.cx.Post(func() {
 		if load == pl.load {
@@ -253,9 +285,10 @@ func (pl *clipPlayer) deliver(load int, f readyFrame) {
 		pl.run()
 		return
 	}
-	pl.ready = append(pl.ready, f)
+	pl.ready[(pl.readyHead+pl.readyLen)%clipBuffers] = f
+	pl.readyLen++
 	// A frame that arrives while none waited may be due before the next report.
-	if pl.playing && len(pl.ready) == 1 {
+	if pl.playing && pl.readyLen == 1 {
 		pl.tick()
 	}
 }
@@ -280,12 +313,14 @@ func (pl *clipPlayer) tick() {
 	}
 	pos := pl.now()
 	// A decoder that falls behind skips to the latest frame that is due.
-	for len(pl.ready) > 0 && pl.ready[0].at <= pos {
-		f := pl.ready[0]
-		pl.ready = pl.ready[1:]
+	for pl.readyLen > 0 && pl.ready[pl.readyHead].at <= pos {
+		f := pl.ready[pl.readyHead]
+		pl.ready[pl.readyHead] = readyFrame{}
+		pl.readyHead = (pl.readyHead + 1) % clipBuffers
+		pl.readyLen--
 		pl.show(pl.load, f.buf)
 	}
-	if pl.decoded && len(pl.ready) == 0 && pos >= pl.duration {
+	if pl.decoded && pl.readyLen == 0 && pos >= pl.duration {
 		pl.position, pl.playing, pl.ended = pl.duration, false, true
 		pl.onProgress(pl.duration)
 		pl.onEnd()
@@ -296,15 +331,18 @@ func (pl *clipPlayer) tick() {
 		pl.onProgress(pos)
 	}
 	next := pl.lastProgress + clipProgressInterval
-	if len(pl.ready) > 0 {
-		next = min(next, pl.ready[0].at)
+	if pl.readyLen > 0 {
+		next = min(next, pl.ready[pl.readyHead].at)
 	} else if pl.decoded {
 		next = min(next, pl.duration)
 	}
-	pl.stopTimer = pl.cx.AfterFunc(max(next-pos, time.Millisecond), func() {
-		pl.stopTimer = nil
-		pl.tick()
-	})
+	if pl.onTick == nil {
+		pl.onTick = func() {
+			pl.stopTimer = nil
+			pl.tick()
+		}
+	}
+	pl.stopTimer = pl.cx.AfterFunc(max(next-pos, time.Millisecond), pl.onTick)
 }
 
 // resourceRoot is the folder NSGo resolves "asset:" paths against on Windows and Linux, the executable's, where its packages put the host's resources; the tests point it at the app's resources in this repository.
