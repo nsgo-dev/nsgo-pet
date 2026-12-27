@@ -3,6 +3,7 @@ package pet
 import (
 	"bytes"
 	"cmp"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -94,6 +95,13 @@ func demuxClip(data []byte) (*clip, error) {
 	if track == 0 {
 		return nil, errors.New("no video track")
 	}
+	nFrames := 0
+	for i := range s.Cluster {
+		nFrames += len(s.Cluster[i].SimpleBlock) + len(s.Cluster[i].BlockGroup)
+	}
+	c.frames = make([]clipFrame, 0, nFrames)
+	sorted := true
+	var prevAt time.Duration
 	add := func(cluster uint64, b ebml.Block, alpha []byte) error {
 		if b.TrackNumber != track {
 			return nil
@@ -101,19 +109,26 @@ func demuxClip(data []byte) (*clip, error) {
 		if len(b.Data) != 1 {
 			return fmt.Errorf("a video block holds %d frames, not one", len(b.Data))
 		}
-		ticks := int64(cluster) + int64(b.Timecode)
-		c.frames = append(c.frames, clipFrame{at: time.Duration(ticks * int64(scale)), color: b.Data[0], alpha: alpha})
+		at := time.Duration((int64(cluster) + int64(b.Timecode)) * int64(scale))
+		if len(c.frames) > 0 && at < prevAt {
+			sorted = false
+		}
+		prevAt = at
+		c.frames = append(c.frames, clipFrame{at: at, color: b.Data[0], alpha: alpha})
 		return nil
 	}
-	for _, cl := range s.Cluster {
-		for _, b := range cl.SimpleBlock {
-			if err := add(cl.Timecode, b, nil); err != nil {
+	for i := range s.Cluster {
+		cl := &s.Cluster[i]
+		for j := range cl.SimpleBlock {
+			if err := add(cl.Timecode, cl.SimpleBlock[j], nil); err != nil {
 				return nil, err
 			}
 		}
-		for _, g := range cl.BlockGroup {
+		for j := range cl.BlockGroup {
+			g := &cl.BlockGroup[j]
 			var alpha []byte
-			for _, m := range g.BlockAdditions.BlockMore {
+			for k := range g.BlockAdditions.BlockMore {
+				m := &g.BlockAdditions.BlockMore[k]
 				if m.BlockAddID == alphaAddID || m.BlockAddID == 0 {
 					alpha = m.BlockAdditional
 				}
@@ -127,7 +142,9 @@ func demuxClip(data []byte) (*clip, error) {
 		return nil, errors.New("no video frames")
 	}
 	// A cluster's SimpleBlocks and BlockGroups come apart above; VP9 in WebM decodes in the order frames show, as its hidden frames travel inside the shown ones.
-	slices.SortStableFunc(c.frames, func(a, b clipFrame) int { return cmp.Compare(a.at, b.at) })
+	if !sorted {
+		slices.SortStableFunc(c.frames, func(a, b clipFrame) int { return cmp.Compare(a.at, b.at) })
+	}
 	last := c.frames[len(c.frames)-1].at
 	switch {
 	case s.Info.Duration > 0:
@@ -162,6 +179,10 @@ var (
 
 // toRGBA writes the picture into dst, premultiplied as image.RGBA is, with alpha from the luma of a, the alpha stream's picture, or opaque where a is nil. dst and a are the picture's size.
 func (p *yuvPlanes) toRGBA(dst *image.RGBA, a *yuvPlanes) {
+	w, h := dst.Rect.Dx(), dst.Rect.Dy()
+	if w <= 0 || h <= 0 {
+		return
+	}
 	m := bt601Limited
 	switch {
 	case p.bt709 && p.fullRange:
@@ -175,38 +196,290 @@ func (p *yuvPlanes) toRGBA(dst *image.RGBA, a *yuvPlanes) {
 	if p.fullRange {
 		black = 0
 	}
-	w, h := dst.Rect.Dx(), dst.Rect.Dy()
-	for row := range h {
-		ys := p.y[row*p.yStride:]
-		us := p.u[(row/2)*p.uStride:]
-		vs := p.v[(row/2)*p.vStride:]
-		var as []byte
-		if a != nil {
-			as = a.y[row*a.yStride:]
+	// Fold the rounding constant (+128) and black-level offset (-m.y*black) into the per-2x2 chroma offsets.
+	bias := 128 - m.y*black
+	if a == nil {
+		p.toRGBAOpaque(dst, m, bias, w, h)
+		return
+	}
+	p.toRGBAAlpha(dst, a, m, bias, w, h)
+}
+
+func (p *yuvPlanes) toRGBAOpaque(dst *image.RGBA, m yuvMatrix, bias int32, w, h int) {
+	cw := (w + 1) >> 1
+	yScale, rv, gu, gv, bu := m.y, m.rv, m.gu, m.gv, m.bu
+	for row := 0; row+1 < h; row += 2 {
+		y0 := p.y[row*p.yStride : row*p.yStride+w]
+		y1 := p.y[(row+1)*p.yStride : (row+1)*p.yStride+w]
+		urow := (row >> 1) * p.uStride
+		vrow := (row >> 1) * p.vStride
+		us := p.u[urow : urow+cw]
+		vs := p.v[vrow : vrow+cw]
+		out0 := dst.Pix[row*dst.Stride : row*dst.Stride+4*w]
+		out1 := dst.Pix[(row+1)*dst.Stride : (row+1)*dst.Stride+4*w]
+		col := 0
+		for ; col+1 < w; col += 2 {
+			cc := col >> 1
+			d := int32(us[cc]) - 128
+			e := int32(vs[cc]) - 128
+			rvE := rv*e + bias
+			gUV := -gu*d - gv*e + bias
+			buD := bu*d + bias
+			o := col << 2
+			binary.LittleEndian.PutUint32(out0[o:], packOpaquePixel(int32(y0[col]), yScale, rvE, gUV, buD))
+			binary.LittleEndian.PutUint32(out0[o+4:], packOpaquePixel(int32(y0[col+1]), yScale, rvE, gUV, buD))
+			binary.LittleEndian.PutUint32(out1[o:], packOpaquePixel(int32(y1[col]), yScale, rvE, gUV, buD))
+			binary.LittleEndian.PutUint32(out1[o+4:], packOpaquePixel(int32(y1[col+1]), yScale, rvE, gUV, buD))
 		}
-		out := dst.Pix[row*dst.Stride : row*dst.Stride+4*w]
-		for col := range w {
-			alpha := int32(255)
-			if as != nil {
-				alpha = int32(as[col])
-			}
-			px := out[4*col : 4*col+4 : 4*col+4]
-			if alpha == 0 {
-				px[0], px[1], px[2], px[3] = 0, 0, 0, 0
-				continue
-			}
-			c := m.y * (int32(ys[col]) - black)
-			d := int32(us[col/2]) - 128
-			e := int32(vs[col/2]) - 128
-			r := clamp8((c + m.rv*e + 128) >> 8)
-			g := clamp8((c - m.gu*d - m.gv*e + 128) >> 8)
-			b := clamp8((c + m.bu*d + 128) >> 8)
-			if alpha < 255 {
-				r, g, b = (r*alpha+127)/255, (g*alpha+127)/255, (b*alpha+127)/255
-			}
-			px[0], px[1], px[2], px[3] = uint8(r), uint8(g), uint8(b), uint8(alpha)
+		if col < w {
+			cc := col >> 1
+			d := int32(us[cc]) - 128
+			e := int32(vs[cc]) - 128
+			rvE := rv*e + bias
+			gUV := -gu*d - gv*e + bias
+			buD := bu*d + bias
+			o := col << 2
+			binary.LittleEndian.PutUint32(out0[o:], packOpaquePixel(int32(y0[col]), yScale, rvE, gUV, buD))
+			binary.LittleEndian.PutUint32(out1[o:], packOpaquePixel(int32(y1[col]), yScale, rvE, gUV, buD))
 		}
 	}
+	if h&1 != 0 {
+		row := h - 1
+		y0 := p.y[row*p.yStride : row*p.yStride+w]
+		urow := (row >> 1) * p.uStride
+		vrow := (row >> 1) * p.vStride
+		us := p.u[urow : urow+cw]
+		vs := p.v[vrow : vrow+cw]
+		out0 := dst.Pix[row*dst.Stride : row*dst.Stride+4*w]
+		col := 0
+		for ; col+1 < w; col += 2 {
+			cc := col >> 1
+			d := int32(us[cc]) - 128
+			e := int32(vs[cc]) - 128
+			rvE := rv*e + bias
+			gUV := -gu*d - gv*e + bias
+			buD := bu*d + bias
+			o := col << 2
+			binary.LittleEndian.PutUint32(out0[o:], packOpaquePixel(int32(y0[col]), yScale, rvE, gUV, buD))
+			binary.LittleEndian.PutUint32(out0[o+4:], packOpaquePixel(int32(y0[col+1]), yScale, rvE, gUV, buD))
+		}
+		if col < w {
+			cc := col >> 1
+			d := int32(us[cc]) - 128
+			e := int32(vs[cc]) - 128
+			rvE := rv*e + bias
+			gUV := -gu*d - gv*e + bias
+			buD := bu*d + bias
+			binary.LittleEndian.PutUint32(out0[col<<2:], packOpaquePixel(int32(y0[col]), yScale, rvE, gUV, buD))
+		}
+	}
+}
+
+func (p *yuvPlanes) toRGBAAlpha(dst *image.RGBA, a *yuvPlanes, m yuvMatrix, bias int32, w, h int) {
+	cw := (w + 1) >> 1
+	yScale, rv, gu, gv, bu := m.y, m.rv, m.gu, m.gv, m.bu
+	for row := 0; row+1 < h; row += 2 {
+		y0 := p.y[row*p.yStride : row*p.yStride+w]
+		y1 := p.y[(row+1)*p.yStride : (row+1)*p.yStride+w]
+		urow := (row >> 1) * p.uStride
+		vrow := (row >> 1) * p.vStride
+		us := p.u[urow : urow+cw]
+		vs := p.v[vrow : vrow+cw]
+		as0 := a.y[row*a.yStride : row*a.yStride+w]
+		as1 := a.y[(row+1)*a.yStride : (row+1)*a.yStride+w]
+		out0 := dst.Pix[row*dst.Stride : row*dst.Stride+4*w]
+		out1 := dst.Pix[(row+1)*dst.Stride : (row+1)*dst.Stride+4*w]
+
+		col := 0
+		for col+1 < w {
+			if col&7 == 0 && col+8 <= w && binary.LittleEndian.Uint64(as0[col:])|binary.LittleEndian.Uint64(as1[col:]) == 0 {
+				o := col << 2
+				clear(out0[o : o+32])
+				clear(out1[o : o+32])
+				col += 8
+				continue
+			}
+			a00, a01 := as0[col], as0[col+1]
+			a10, a11 := as1[col], as1[col+1]
+			o := col << 2
+			if a00|a01|a10|a11 == 0 {
+				binary.LittleEndian.PutUint64(out0[o:], 0)
+				binary.LittleEndian.PutUint64(out1[o:], 0)
+				col += 2
+				continue
+			}
+			cc := col >> 1
+			d := int32(us[cc]) - 128
+			e := int32(vs[cc]) - 128
+			rvE := rv*e + bias
+			gUV := -gu*d - gv*e + bias
+			buD := bu*d + bias
+			if a00&a01&a10&a11 == 255 {
+				binary.LittleEndian.PutUint32(out0[o:], packOpaquePixel(int32(y0[col]), yScale, rvE, gUV, buD))
+				binary.LittleEndian.PutUint32(out0[o+4:], packOpaquePixel(int32(y0[col+1]), yScale, rvE, gUV, buD))
+				binary.LittleEndian.PutUint32(out1[o:], packOpaquePixel(int32(y1[col]), yScale, rvE, gUV, buD))
+				binary.LittleEndian.PutUint32(out1[o+4:], packOpaquePixel(int32(y1[col+1]), yScale, rvE, gUV, buD))
+				col += 2
+				continue
+			}
+			var p00, p01, p10, p11 uint32
+			if a00 != 0 {
+				r, g, b := yuvToRGB(int32(y0[col]), yScale, rvE, gUV, buD)
+				if a00 == 255 {
+					p00 = uint32(r) | uint32(g)<<8 | uint32(b)<<16 | 0xff000000
+				} else {
+					p00 = packPremul(r, g, b, int32(a00))
+				}
+			}
+			if a01 != 0 {
+				r, g, b := yuvToRGB(int32(y0[col+1]), yScale, rvE, gUV, buD)
+				if a01 == 255 {
+					p01 = uint32(r) | uint32(g)<<8 | uint32(b)<<16 | 0xff000000
+				} else {
+					p01 = packPremul(r, g, b, int32(a01))
+				}
+			}
+			if a10 != 0 {
+				r, g, b := yuvToRGB(int32(y1[col]), yScale, rvE, gUV, buD)
+				if a10 == 255 {
+					p10 = uint32(r) | uint32(g)<<8 | uint32(b)<<16 | 0xff000000
+				} else {
+					p10 = packPremul(r, g, b, int32(a10))
+				}
+			}
+			if a11 != 0 {
+				r, g, b := yuvToRGB(int32(y1[col+1]), yScale, rvE, gUV, buD)
+				if a11 == 255 {
+					p11 = uint32(r) | uint32(g)<<8 | uint32(b)<<16 | 0xff000000
+				} else {
+					p11 = packPremul(r, g, b, int32(a11))
+				}
+			}
+			binary.LittleEndian.PutUint32(out0[o:], p00)
+			binary.LittleEndian.PutUint32(out0[o+4:], p01)
+			binary.LittleEndian.PutUint32(out1[o:], p10)
+			binary.LittleEndian.PutUint32(out1[o+4:], p11)
+			col += 2
+		}
+		if col < w {
+			a00, a10 := as0[col], as1[col]
+			o := col << 2
+			if a00|a10 == 0 {
+				binary.LittleEndian.PutUint32(out0[o:], 0)
+				binary.LittleEndian.PutUint32(out1[o:], 0)
+			} else {
+				cc := col >> 1
+				d := int32(us[cc]) - 128
+				e := int32(vs[cc]) - 128
+				rvE := rv*e + bias
+				gUV := -gu*d - gv*e + bias
+				buD := bu*d + bias
+				var p00, p10 uint32
+				if a00 != 0 {
+					r, g, b := yuvToRGB(int32(y0[col]), yScale, rvE, gUV, buD)
+					if a00 == 255 {
+						p00 = uint32(r) | uint32(g)<<8 | uint32(b)<<16 | 0xff000000
+					} else {
+						p00 = packPremul(r, g, b, int32(a00))
+					}
+				}
+				if a10 != 0 {
+					r, g, b := yuvToRGB(int32(y1[col]), yScale, rvE, gUV, buD)
+					if a10 == 255 {
+						p10 = uint32(r) | uint32(g)<<8 | uint32(b)<<16 | 0xff000000
+					} else {
+						p10 = packPremul(r, g, b, int32(a10))
+					}
+				}
+				binary.LittleEndian.PutUint32(out0[o:], p00)
+				binary.LittleEndian.PutUint32(out1[o:], p10)
+			}
+		}
+	}
+	if h&1 != 0 {
+		row := h - 1
+		y0 := p.y[row*p.yStride : row*p.yStride+w]
+		urow := (row >> 1) * p.uStride
+		vrow := (row >> 1) * p.vStride
+		us := p.u[urow : urow+cw]
+		vs := p.v[vrow : vrow+cw]
+		as0 := a.y[row*a.yStride : row*a.yStride+w]
+		out0 := dst.Pix[row*dst.Stride : row*dst.Stride+4*w]
+		col := 0
+		for ; col+1 < w; col += 2 {
+			a00, a01 := as0[col], as0[col+1]
+			o := col << 2
+			if a00|a01 == 0 {
+				binary.LittleEndian.PutUint64(out0[o:], 0)
+				continue
+			}
+			cc := col >> 1
+			d := int32(us[cc]) - 128
+			e := int32(vs[cc]) - 128
+			rvE := rv*e + bias
+			gUV := -gu*d - gv*e + bias
+			buD := bu*d + bias
+			var p00, p01 uint32
+			if a00 != 0 {
+				r, g, b := yuvToRGB(int32(y0[col]), yScale, rvE, gUV, buD)
+				if a00 == 255 {
+					p00 = uint32(r) | uint32(g)<<8 | uint32(b)<<16 | 0xff000000
+				} else {
+					p00 = packPremul(r, g, b, int32(a00))
+				}
+			}
+			if a01 != 0 {
+				r, g, b := yuvToRGB(int32(y0[col+1]), yScale, rvE, gUV, buD)
+				if a01 == 255 {
+					p01 = uint32(r) | uint32(g)<<8 | uint32(b)<<16 | 0xff000000
+				} else {
+					p01 = packPremul(r, g, b, int32(a01))
+				}
+			}
+			binary.LittleEndian.PutUint32(out0[o:], p00)
+			binary.LittleEndian.PutUint32(out0[o+4:], p01)
+		}
+		if col < w {
+			a00 := as0[col]
+			o := col << 2
+			if a00 == 0 {
+				binary.LittleEndian.PutUint32(out0[o:], 0)
+			} else {
+				cc := col >> 1
+				d := int32(us[cc]) - 128
+				e := int32(vs[cc]) - 128
+				rvE := rv*e + bias
+				gUV := -gu*d - gv*e + bias
+				buD := bu*d + bias
+				r, g, b := yuvToRGB(int32(y0[col]), yScale, rvE, gUV, buD)
+				if a00 == 255 {
+					binary.LittleEndian.PutUint32(out0[o:], uint32(r)|uint32(g)<<8|uint32(b)<<16|0xff000000)
+				} else {
+					binary.LittleEndian.PutUint32(out0[o:], packPremul(r, g, b, int32(a00)))
+				}
+			}
+		}
+	}
+}
+
+func yuvToRGB(y, yScale, rvE, gUV, buD int32) (r, g, b int32) {
+	c := yScale * y
+	return clamp8((c + rvE) >> 8), clamp8((c + gUV) >> 8), clamp8((c + buD) >> 8)
+}
+
+func packOpaquePixel(y, yScale, rvE, gUV, buD int32) uint32 {
+	r, g, b := yuvToRGB(y, yScale, rvE, gUV, buD)
+	return uint32(r) | uint32(g)<<8 | uint32(b)<<16 | 0xff000000
+}
+
+func packPremul(r, g, b, alpha int32) uint32 {
+	rn := r*alpha + 127
+	gn := g*alpha + 127
+	bn := b*alpha + 127
+	r = (rn + 1 + (rn >> 8)) >> 8
+	g = (gn + 1 + (gn >> 8)) >> 8
+	b = (bn + 1 + (bn >> 8)) >> 8
+	return uint32(r) | uint32(g)<<8 | uint32(b)<<16 | uint32(alpha)<<24
 }
 
 func clamp8(v int32) int32 { return min(max(v, 0), 255) }

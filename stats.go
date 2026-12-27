@@ -122,13 +122,15 @@ func sendStats(queue <-chan statsPayload, agent string) {
 // would say it, for Umami to tell the system and not take it for a bot as
 // it does Go's own.
 func statsAgent(os core.OS) string {
-	platforms := map[core.OS]string{
-		core.OSMacOS:   "Macintosh; Intel Mac OS X 10_15_7",
-		core.OSWindows: "Windows NT 10.0; Win64; x64",
-		core.OSLinux:   "X11; Linux x86_64",
-	}
-	p, ok := platforms[os]
-	if !ok {
+	var p string
+	switch os {
+	case core.OSMacOS:
+		p = "Macintosh; Intel Mac OS X 10_15_7"
+	case core.OSWindows:
+		p = "Windows NT 10.0; Win64; x64"
+	case core.OSLinux:
+		p = "X11; Linux x86_64"
+	default:
 		return ""
 	}
 	return "Mozilla/5.0 (" + p + ") nsgo-pet/" + core.App().Version
