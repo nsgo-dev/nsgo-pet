@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -49,8 +50,8 @@ type Pack struct {
 }
 
 type sheetCache struct {
-	mu   sync.RWMutex
-	data map[string][]byte
+	snap atomic.Pointer[map[string][]byte]
+	mu   sync.Mutex
 }
 
 // Load reads every pet in fsys, each a directory at its top holding pet.json and animations.json, in the order of their IDs; base is where fsys's directories play from, such as "asset:pets" for resources/pets. With an empty base the pets play from fsys itself, such as an embed.FS that only some of the app's builds carry; their clips are then all sheets, as a video needs a path to play from. A pet that fails to load is left out, and the error names each one; the error is nil when every pet loads, and says so when none does.
@@ -73,7 +74,7 @@ func Load(fsys fs.FS, base string) ([]*Pack, error) {
 				errs = append(errs, fmt.Errorf("%s: %w", dir, err))
 				continue
 			}
-			p.artCache = &sheetCache{data: make(map[string][]byte)}
+			p.artCache = &sheetCache{}
 		} else {
 			p.Base = base + "/" + dir
 		}
@@ -143,7 +144,7 @@ func (p *Pack) Check() error {
 	if p.Width <= 0 || p.Height <= 0 {
 		return fmt.Errorf("pet.json: width and height must be positive")
 	}
-	for _, id := range []string{p.Clips.Greeting, p.Clips.Exit, p.Clips.Drag, p.Clips.Idle} {
+	for _, id := range [4]string{p.Clips.Greeting, p.Clips.Exit, p.Clips.Drag, p.Clips.Idle} {
 		if p.Policy.Find(id).ID != id || id == "" {
 			return fmt.Errorf("pet.json names clip %q, which animations.json lacks", id)
 		}

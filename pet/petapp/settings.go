@@ -34,11 +34,18 @@ type petSection struct {
 
 // petSections lists packs by group, the ungrouped first and each group after in the order packs has them.
 func petSections(packs []*pet.Pack) []petSection {
-	sections := []petSection{{}}
-	groups := map[string]int{}
+	sections := make([]petSection, 1, 4)
+	var groups map[string]int
 	for _, pk := range packs {
+		if pk.Group == "" {
+			sections[0].Packs = append(sections[0].Packs, pk)
+			continue
+		}
+		if groups == nil {
+			groups = make(map[string]int, 4)
+		}
 		i, ok := groups[pk.Group]
-		if !ok && pk.Group != "" {
+		if !ok {
 			i = len(sections)
 			groups[pk.Group] = i
 			sections = append(sections, petSection{Group: pk.Group})

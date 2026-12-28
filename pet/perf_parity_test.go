@@ -2,13 +2,17 @@ package pet
 
 import (
 	"bytes"
+	"encoding/binary"
 	"image"
 	"math"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/at-wat/ebml-go"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -146,12 +150,23 @@ func TestToRGBABitExactParity(t *testing.T) {
 
 func TestPremul8ExactAllValues(t *testing.T) {
 	for v := int32(0); v <= 255; v++ {
-		for alpha := int32(1); alpha <= 254; alpha++ {
-			n := v*alpha + 127
-			got := (n + 1 + (n >> 8)) >> 8
-			want := n / 255
-			if got != want {
-				t.Fatalf("v=%d alpha=%d: got %d, want %d", v, alpha, got, want)
+		for alpha := int32(0); alpha <= 255; alpha++ {
+			want := (v*alpha + 127) / 255
+			if alpha == 0 {
+				want = 0
+			}
+			px := packPremul(uint64(v), uint64(255-v), uint64(v>>1), uint32(alpha))
+			gotR := int32(px & 0xff)
+			gotG := int32((px >> 8) & 0xff)
+			gotB := int32((px >> 16) & 0xff)
+			gotA := int32((px >> 24) & 0xff)
+			wantG := ((255-v)*alpha + 127) / 255
+			wantB := ((v>>1)*alpha + 127) / 255
+			if alpha == 0 {
+				wantG, wantB = 0, 0
+			}
+			if gotR != want || gotG != wantG || gotB != wantB || gotA != alpha {
+				t.Fatalf("v=%d alpha=%d: got (%d,%d,%d,%d), want (%d,%d,%d,%d)", v, alpha, gotR, gotG, gotB, gotA, want, wantG, wantB, alpha)
 			}
 		}
 	}
@@ -358,6 +373,241 @@ func TestDistanceAxisAndInterior(t *testing.T) {
 	for _, tc := range cases {
 		if got := distance(f, tc.pt); got != tc.want {
 			t.Errorf("distance(%v) = %v, want %v", tc.pt, got, tc.want)
+		}
+	}
+}
+
+func TestDistanceSqrtHypotParity(t *testing.T) {
+	f := desktop.WindowFrame{X: 100, Y: 200, Width: 170, Height: 200}
+	rnd := rand.New(rand.NewPCG(123, 456))
+	for range 500 {
+		pt := core.Point{
+			X: core.Points(rnd.Float64()*4000 - 1000),
+			Y: core.Points(rnd.Float64()*3000 - 1000),
+		}
+		got := distance(f, pt)
+		dx := max(f.X-pt.X, pt.X-f.X-f.Width, 0)
+		dy := max(f.Y-pt.Y, pt.Y-f.Y-f.Height, 0)
+		want := core.Points(math.Hypot(float64(dx), float64(dy)))
+		if got != want {
+			t.Fatalf("pt=%v: distance=%v, hypot=%v", pt, got, want)
+		}
+	}
+}
+
+func TestDemuxClipZeroCopyParity(t *testing.T) {
+	packs, err := LoadDir(appPets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSameClip := func(t *testing.T, label string, data []byte) {
+		t.Helper()
+		got, errGot := demuxClip(data)
+		want, errWant := demuxClipEBML(data)
+		if (errGot != nil) != (errWant != nil) {
+			t.Fatalf("%s: errGot=%v, errWant=%v", label, errGot, errWant)
+		}
+		if errGot != nil {
+			return
+		}
+		if got.width != want.width || got.height != want.height || got.duration != want.duration || len(got.frames) != len(want.frames) {
+			t.Fatalf("%s: header got (%dx%d dur=%v n=%d), want (%dx%d dur=%v n=%d)",
+				label, got.width, got.height, got.duration, len(got.frames), want.width, want.height, want.duration, len(want.frames))
+		}
+		for i := range want.frames {
+			if got.frames[i].at != want.frames[i].at ||
+				!bytes.Equal(got.frames[i].color, want.frames[i].color) ||
+				!bytes.Equal(got.frames[i].alpha, want.frames[i].alpha) {
+				t.Fatalf("%s frame %d mismatch: got at=%v color=%d alpha=%d, want at=%v color=%d alpha=%d",
+					label, i, got.frames[i].at, len(got.frames[i].color), len(got.frames[i].alpha),
+					want.frames[i].at, len(want.frames[i].color), len(want.frames[i].alpha))
+			}
+		}
+	}
+
+	// Verify bit-for-bit parity against ebml.Unmarshal across every shipped clip.
+	checked := 0
+	for _, pk := range packs {
+		for _, r := range pk.Policy.Rules {
+			if r.sheet() {
+				continue
+			}
+			p := clipPath(pk.Base + "/webm/" + r.File)
+			data, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatalf("%s: %v", p, err)
+			}
+			assertSameClip(t, pk.ID+"/"+r.ID, data)
+			checked++
+		}
+	}
+	if checked == 0 {
+		t.Fatal("checked 0 clips")
+	}
+
+	// Edge cases: mixed SimpleBlock + BlockGroup, negative relative timecode, out-of-order frames, non-video track, non-VP9, corrupt input.
+	t.Run("SyntheticEdgeCases", func(t *testing.T) {
+		var f webmFile
+		f.Segment.Info.TimecodeScale = 500_000
+		f.Segment.Info.Duration = 200.5
+		type trackEntry = struct {
+			TrackNumber     uint64 `ebml:"TrackNumber"`
+			TrackType       uint64 `ebml:"TrackType"`
+			CodecID         string `ebml:"CodecID"`
+			DefaultDuration uint64 `ebml:"DefaultDuration"`
+			Video           *struct {
+				PixelWidth  uint64 `ebml:"PixelWidth"`
+				PixelHeight uint64 `ebml:"PixelHeight"`
+			} `ebml:"Video"`
+		}
+		f.Segment.Tracks.TrackEntry = []trackEntry{
+			{TrackNumber: 1, TrackType: 2, CodecID: "A_OPUS"},
+			{TrackNumber: 2, TrackType: trackVideo, CodecID: "V_VP9", DefaultDuration: 33_333_333, Video: &struct {
+				PixelWidth  uint64 `ebml:"PixelWidth"`
+				PixelHeight uint64 `ebml:"PixelHeight"`
+			}{PixelWidth: 16, PixelHeight: 8}},
+		}
+		f.Segment.Cluster = append(f.Segment.Cluster, struct {
+			Timecode    uint64       `ebml:"Timecode"`
+			SimpleBlock []ebml.Block `ebml:"SimpleBlock"`
+			BlockGroup  []struct {
+				Block          ebml.Block `ebml:"Block"`
+				BlockAdditions struct {
+					BlockMore []struct {
+						BlockAddID      uint64 `ebml:"BlockAddID"`
+						BlockAdditional []byte `ebml:"BlockAdditional"`
+					} `ebml:"BlockMore"`
+				} `ebml:"BlockAdditions"`
+			} `ebml:"BlockGroup"`
+		}{
+			Timecode: 100,
+			SimpleBlock: []ebml.Block{
+				{TrackNumber: 1, Timecode: 0, Data: [][]byte{{0x99}}}, // audio ignored
+				{TrackNumber: 2, Timecode: 20, Data: [][]byte{{0x01, 0x02}}},
+				{TrackNumber: 2, Timecode: -10, Data: [][]byte{{0x03}}}, // out of order & negative rel timecode
+			},
+		})
+		f.Segment.Cluster[0].BlockGroup = append(f.Segment.Cluster[0].BlockGroup, struct {
+			Block          ebml.Block `ebml:"Block"`
+			BlockAdditions struct {
+				BlockMore []struct {
+					BlockAddID      uint64 `ebml:"BlockAddID"`
+					BlockAdditional []byte `ebml:"BlockAdditional"`
+				} `ebml:"BlockMore"`
+			} `ebml:"BlockAdditions"`
+		}{
+			Block: ebml.Block{TrackNumber: 2, Timecode: 5, Data: [][]byte{{0x04, 0x05}}},
+			BlockAdditions: struct {
+				BlockMore []struct {
+					BlockAddID      uint64 `ebml:"BlockAddID"`
+					BlockAdditional []byte `ebml:"BlockAdditional"`
+				} `ebml:"BlockMore"`
+			}{
+				BlockMore: []struct {
+					BlockAddID      uint64 `ebml:"BlockAddID"`
+					BlockAdditional []byte `ebml:"BlockAdditional"`
+				}{
+					{BlockAddID: 2, BlockAdditional: []byte{0xff}},
+					{BlockAddID: 1, BlockAdditional: []byte{0xaa, 0xbb}},
+				},
+			},
+		})
+		var buf bytes.Buffer
+		if err := ebml.Marshal(&f, &buf); err != nil {
+			t.Fatal(err)
+		}
+		assertSameClip(t, "synthetic", buf.Bytes())
+
+		// Non-VP9 codec returns error.
+		f.Segment.Tracks.TrackEntry[1].CodecID = "V_VP8"
+		buf.Reset()
+		if err := ebml.Marshal(&f, &buf); err != nil {
+			t.Fatal(err)
+		}
+		assertSameClip(t, "non-vp9", buf.Bytes())
+
+		// Truncated input returns error.
+		assertSameClip(t, "truncated", buf.Bytes()[:10])
+		assertSameClip(t, "empty", nil)
+
+		// Unknown-size Segment & Cluster with 4-byte float32 Duration.
+		var raw bytes.Buffer
+		// Segment (0x18538067) with unknown size (0x01FFFFFFFFFFFFFF)
+		raw.Write([]byte{0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff})
+		// Info (0x1549A966) size 7: Duration (0x4489) size 4 float32(42.5)
+		var f32 [4]byte
+		binary.BigEndian.PutUint32(f32[:], math.Float32bits(42.5))
+		raw.Write([]byte{0x15, 0x49, 0xa9, 0x66, 0x87, 0x44, 0x89, 0x84})
+		raw.Write(f32[:])
+		// Tracks (0x1654AE6B) containing TrackEntry with VP9 4x4
+		te := []byte{
+			0xd7, 0x81, 0x01, // TrackNumber = 1
+			0x83, 0x81, 0x01, // TrackType = 1
+			0x86, 0x85, 'V', '_', 'V', 'P', '9', // CodecID = V_VP9
+			0xe0, 0x86, 0xb0, 0x81, 0x04, 0xba, 0x81, 0x04, // Video 4x4
+		}
+		raw.Write([]byte{0x16, 0x54, 0xae, 0x6b, byte(0x80 | (len(te) + 2)), 0xae, byte(0x80 | len(te))})
+		raw.Write(te)
+		// Unknown-size Cluster (0x1F43B675) + SimpleBlock (track 1, tc 0, flags 0, data 0xde, 0xad)
+		raw.Write([]byte{0x1f, 0x43, 0xb6, 0x75, 0xff, 0xe7, 0x81, 0x0a, 0xa3, 0x86, 0x81, 0x00, 0x00, 0x00, 0xde, 0xad})
+		c, err := demuxClip(raw.Bytes())
+		if err != nil {
+			t.Fatalf("unknown-size segment/cluster failed: %v", err)
+		}
+		if c.width != 4 || c.height != 4 || len(c.frames) != 1 || c.frames[0].at != 10*time.Millisecond || !bytes.Equal(c.frames[0].color, []byte{0xde, 0xad}) || c.duration != time.Duration(42.5*1_000_000) {
+			t.Fatalf("unknown-size parsed unexpected clip: %+v", c)
+		}
+	})
+}
+
+func TestPolicyCompiledParityAllPacks(t *testing.T) {
+	matches, err := filepath.Glob(filepath.Join(appPets, "*", "animations.json"))
+	if err != nil || len(matches) == 0 {
+		t.Fatalf("glob animations.json: %v (%d)", err, len(matches))
+	}
+	contexts := []Context{
+		{Now: time.Date(2026, 1, 15, 2, 10, 0, 0, time.UTC)},
+		{Now: time.Date(2026, 2, 14, 8, 30, 0, 0, time.UTC), Coding: true},
+		{Now: time.Date(2026, 4, 10, 10, 56, 0, 0, time.UTC), Working: true},
+		{Now: time.Date(2026, 5, 20, 12, 15, 0, 0, time.UTC), Coding: true, Working: true},
+		{Now: time.Date(2026, 7, 15, 13, 30, 0, 0, time.UTC)},
+		{Now: time.Date(2026, 10, 31, 18, 45, 0, 0, time.UTC), Working: true},
+		{Now: time.Date(2026, 12, 22, 19, 0, 0, 0, time.UTC), Coding: true},
+		{Now: time.Date(2026, 12, 25, 23, 30, 0, 0, time.UTC)},
+	}
+	pools := []string{"Event", "Idle", "Click", "Disabled", "Greeting", "Daily", "Missing"}
+	for _, path := range matches {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		compiled, err := NewPolicy(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref := &Policy{Rules: compiled.Rules, byID: compiled.byID}
+		for _, ctx := range contexts {
+			ec := newEvalContext(ctx)
+			for i := range compiled.Rules {
+				r := compiled.Rules[i]
+				got := compiled.Weight(r, ctx)
+				want := weightRule(&r, &ec)
+				if got != want {
+					t.Fatalf("%s rule %q at %v: Weight=%v, want %v", filepath.Base(filepath.Dir(path)), r.ID, ctx.Now, got, want)
+				}
+			}
+			for _, pool := range pools {
+				r1 := rand.New(rand.NewPCG(11, 22))
+				r2 := rand.New(rand.NewPCG(11, 22))
+				for step := range 10 {
+					gotR, gotOK := compiled.Choose(pool, ctx, r1)
+					wantR, wantOK := ref.Choose(pool, ctx, r2)
+					if gotOK != wantOK || gotR.ID != wantR.ID {
+						t.Fatalf("%s pool %q step %d at %v: Choose=(%q,%v), want (%q,%v)",
+							filepath.Base(filepath.Dir(path)), pool, step, ctx.Now, gotR.ID, gotOK, wantR.ID, wantOK)
+					}
+				}
+			}
 		}
 	}
 }

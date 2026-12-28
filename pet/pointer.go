@@ -65,7 +65,7 @@ func distance(f desktop.WindowFrame, at core.Point) core.Points {
 	if dy == 0 {
 		return dx
 	}
-	return core.Points(math.Hypot(float64(dx), float64(dy)))
+	return core.Points(math.Sqrt(float64(dx)*float64(dx) + float64(dy)*float64(dy)))
 }
 
 // lookAgain is when to look for the pointer next: the further it is, the longer it takes to come, and one that is here may stay a while.

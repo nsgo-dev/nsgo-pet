@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -50,6 +51,50 @@ type clipPlayer struct {
 	lastProgress    time.Duration
 	stopTimer       func() bool
 	onTick          func()
+
+	// inbox hands decoded frames from the decoder goroutine to the UI scope
+	// without allocating a closure per frame.
+	inboxMu      sync.Mutex
+	inbox        [clipBuffers * 2]inboxFrame
+	inboxLen     int
+	inboxPosted  bool
+	drainInboxFn func()
+}
+
+type inboxFrame struct {
+	load int
+	at   time.Duration
+	buf  *image.RGBA
+}
+
+type rgbaPoolKey struct{ w, h int }
+
+var rgbaPools sync.Map // rgbaPoolKey -> *sync.Pool
+
+func getRGBABuf(w, h int) *image.RGBA {
+	key := rgbaPoolKey{w: w, h: h}
+	if v, ok := rgbaPools.Load(key); ok {
+		if buf, ok := v.(*sync.Pool).Get().(*image.RGBA); ok {
+			return buf
+		}
+	}
+	return image.NewRGBA(image.Rect(0, 0, w, h))
+}
+
+func putRGBABuf(buf *image.RGBA) {
+	if buf == nil {
+		return
+	}
+	w, h := buf.Rect.Dx(), buf.Rect.Dy()
+	if w <= 0 || h <= 0 {
+		return
+	}
+	key := rgbaPoolKey{w: w, h: h}
+	v, ok := rgbaPools.Load(key)
+	if !ok {
+		v, _ = rgbaPools.LoadOrStore(key, &sync.Pool{})
+	}
+	v.(*sync.Pool).Put(buf)
 }
 
 // readyFrame is a decoded frame and when it shows.
@@ -82,6 +127,7 @@ type clipView struct {
 // Render implements core.Node.
 func (v clipView) Render(cx *core.Scope) core.Node {
 	pl := &clipPlayer{cx: cx, version: core.NewSignal(cx, uint64(0)), onLoad: v.onLoad, onProgress: v.onProgress, onEnd: v.onEnd, onError: v.onError}
+	pl.drainInboxFn = pl.drainInbox
 	*v.player = pl
 	cx.Effect(func() { pl.open(v.src()) })
 	cx.Effect(func() { pl.setPaused(v.paused()) })
@@ -136,8 +182,20 @@ func (pl *clipPlayer) stop() {
 		pl.stopTimer()
 		pl.stopTimer = nil
 	}
+	for i := range pl.ready {
+		if pl.ready[i].buf != nil {
+			putRGBABuf(pl.ready[i].buf)
+		}
+	}
 	pl.ready = [clipBuffers]readyFrame{}
 	pl.readyHead, pl.readyLen = 0, 0
+	pl.inboxMu.Lock()
+	for i := range pl.inboxLen {
+		putRGBABuf(pl.inbox[i].buf)
+		pl.inbox[i] = inboxFrame{}
+	}
+	pl.inboxLen = 0
+	pl.inboxMu.Unlock()
 }
 
 func (pl *clipPlayer) setPaused(paused bool) {
@@ -221,7 +279,7 @@ func (pl *clipPlayer) decode(ctx context.Context, load int, free chan *image.RGB
 	}
 	defer alpha.close()
 	for range clipBuffers {
-		free <- image.NewRGBA(image.Rect(0, 0, c.width, c.height))
+		free <- getRGBABuf(c.width, c.height)
 	}
 	for i, f := range c.frames {
 		var buf *image.RGBA
@@ -232,6 +290,7 @@ func (pl *clipPlayer) decode(ctx context.Context, load int, free chan *image.RGB
 		}
 		p, ok, err := color.decode(f.color)
 		if err != nil {
+			putRGBABuf(buf)
 			fail(fmt.Errorf("frame %d: %w", i, err))
 			return
 		}
@@ -239,6 +298,7 @@ func (pl *clipPlayer) decode(ctx context.Context, load int, free chan *image.RGB
 		if f.alpha != nil {
 			ap, aok, err := alpha.decode(f.alpha)
 			if err != nil {
+				putRGBABuf(buf)
 				fail(fmt.Errorf("frame %d's alpha: %w", i, err))
 				return
 			}
@@ -251,18 +311,16 @@ func (pl *clipPlayer) decode(ctx context.Context, load int, free chan *image.RGB
 			continue
 		}
 		p.toRGBA(buf, a)
-		at := f.at
-		var cacheClip *clip
 		if fresh {
-			cacheClip = c
+			cacheClip := c
 			fresh = false
+			pl.cx.Post(func() {
+				if load == pl.load {
+					pl.cachedSource, pl.cachedClip = source, cacheClip
+				}
+			})
 		}
-		pl.cx.Post(func() {
-			if cacheClip != nil && load == pl.load {
-				pl.cachedSource, pl.cachedClip = source, cacheClip
-			}
-			pl.deliver(load, readyFrame{at: at, buf: buf})
-		})
+		pl.enqueueFrame(load, f.at, buf)
 	}
 	pl.cx.Post(func() {
 		if load == pl.load {
@@ -272,9 +330,48 @@ func (pl *clipPlayer) decode(ctx context.Context, load int, free chan *image.RGB
 	})
 }
 
+func (pl *clipPlayer) enqueueFrame(load int, at time.Duration, buf *image.RGBA) {
+	pl.inboxMu.Lock()
+	if pl.inboxLen >= len(pl.inbox) {
+		pl.inboxMu.Unlock()
+		pl.cx.Post(func() { pl.deliver(load, readyFrame{at: at, buf: buf}) })
+		return
+	}
+	pl.inbox[pl.inboxLen] = inboxFrame{load: load, at: at, buf: buf}
+	pl.inboxLen++
+	needPost := !pl.inboxPosted
+	pl.inboxPosted = true
+	pl.inboxMu.Unlock()
+	if needPost {
+		fn := pl.drainInboxFn
+		if fn == nil {
+			fn = pl.drainInbox
+		}
+		pl.cx.Post(fn)
+	}
+}
+
+func (pl *clipPlayer) drainInbox() {
+	var batch [clipBuffers * 2]inboxFrame
+	pl.inboxMu.Lock()
+	n := pl.inboxLen
+	copy(batch[:n], pl.inbox[:n])
+	for i := range n {
+		pl.inbox[i] = inboxFrame{}
+	}
+	pl.inboxLen = 0
+	pl.inboxPosted = false
+	pl.inboxMu.Unlock()
+	for i := range n {
+		f := batch[i]
+		pl.deliver(f.load, readyFrame{at: f.at, buf: f.buf})
+	}
+}
+
 // deliver takes a decoded frame on the graph: the first shows at once and loads the clip; the others wait for their time.
 func (pl *clipPlayer) deliver(load int, f readyFrame) {
 	if load != pl.load {
+		putRGBABuf(f.buf)
 		return
 	}
 	if !pl.loaded {
@@ -293,10 +390,14 @@ func (pl *clipPlayer) deliver(load int, f readyFrame) {
 	}
 }
 
-// show puts buf, a frame of load, on screen, and gives the buffer it replaces back to the decoder when that buffer is of the same load: one of an earlier load is left to the collector.
+// show puts buf, a frame of load, on screen, and gives the buffer it replaces back to the decoder when that buffer is of the same load, or back to the pool when it belonged to an earlier load.
 func (pl *clipPlayer) show(load int, buf *image.RGBA) {
-	if old := pl.shown; old != nil && pl.shownLoad == load {
-		pl.free <- old
+	if old := pl.shown; old != nil {
+		if pl.shownLoad == load {
+			pl.free <- old
+		} else {
+			putRGBABuf(old)
+		}
 	}
 	pl.shown, pl.shownLoad = buf, load
 	pl.version.Set(pl.version.GetUntracked() + 1)

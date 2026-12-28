@@ -75,6 +75,9 @@ type Pet struct {
 	// home is where the host or the user put the window, also while its screen is gone, nil for the corner.
 	home    *core.Point
 	homePos core.Point
+	// clipSources caches resolved clip source paths for sourceOS.
+	sourceOS    core.OS
+	clipSources map[string]string
 }
 
 // movement walks the window from start to end while a clip with a MoveKind plays, and back to origin after.
@@ -82,6 +85,8 @@ type movement struct {
 	rule       Rule
 	origin     core.Point
 	start, end core.Points
+	lead       float64
+	invSpan    float64
 	lastX      core.Points
 	hasLastX   bool
 	mirrored   bool
@@ -363,7 +368,7 @@ const (
 	phaseExit         = "Exit"
 )
 
-func (p *Pet) context() Context {
+func (p *Pet) contextAt(now time.Time) Context {
 	var c Context
 	if p.opts.Context != nil {
 		c = p.opts.Context()
@@ -371,10 +376,15 @@ func (p *Pet) context() Context {
 		c.Coding = isCodingApp(desktop.FrontmostApp(p.cx).ID)
 	}
 	if c.Now.IsZero() {
-		c.Now = time.Now()
+		if now.IsZero() {
+			now = time.Now()
+		}
+		c.Now = now
 	}
 	return c
 }
+
+func (p *Pet) context() Context { return p.contextAt(time.Time{}) }
 
 // isCodingApp reports whether id is an editor or terminal bundle ID, prefix, or executable path.
 func isCodingApp(id string) bool {
@@ -400,11 +410,41 @@ func isCodingApp(id string) bool {
 	return false
 }
 
+// clipSourceFor resolves and caches the platform clip source for r.
+func (p *Pet) clipSourceFor(r Rule) string {
+	os := p.cx.Env().OS()
+	if p.clipSources != nil && p.sourceOS == os {
+		if src, ok := p.clipSources[r.ID]; ok {
+			return src
+		}
+	} else {
+		p.sourceOS = os
+		p.clipSources = make(map[string]string, min(len(p.policy.Rules), 16))
+	}
+	src := clipSourceForOS(os, p.pack, r)
+	p.clipSources[r.ID] = src
+	return src
+}
+
+// clipSourceForOS is clipSource with the OS already read.
+func clipSourceForOS(os core.OS, pack *Pack, r Rule) string {
+	if r.sheet() {
+		return pack.Base + "/sheets/" + r.File
+	}
+	if os == core.OSMacOS {
+		return pack.Base + "/mov/" + strings.TrimSuffix(r.File, ".webm") + ".mov"
+	}
+	if strings.HasSuffix(r.File, ".webm") {
+		return pack.Base + "/webm/" + r.File
+	}
+	return pack.Base + "/webm/" + r.File + ".webm"
+}
+
 // play shows rule's clip, mirrored when asked, for phase.
 func (p *Pet) play(r Rule, phase string, mirrored bool) {
 	log.Printf("play %s (%s)", r.ID, phase)
 	p.phase = phase
-	src := clipSource(p.cx, p.pack, r)
+	src := p.clipSourceFor(r)
 	front := p.front.GetUntracked()
 	back := 1 - front
 	s := p.slots[back]
@@ -427,13 +467,23 @@ func (p *Pet) play(r Rule, phase string, mirrored bool) {
 
 func (p *Pet) choose(pool string) (Rule, bool) { return p.policy.Choose(pool, p.context(), p.rnd) }
 
+func (p *Pet) chooseAt(pool string, now time.Time) (Rule, bool) {
+	return p.policy.Choose(pool, p.contextAt(now), p.rnd)
+}
+
 // playIdle plays what the pet does between events: the clip of the host's state, or an idle without one.
 func (p *Pet) playIdle() {
-	if r := p.policy.Find(p.state); r.ID != "" {
-		p.play(r, phaseIdle, false)
-		return
+	p.playIdleAt(time.Time{})
+}
+
+func (p *Pet) playIdleAt(now time.Time) {
+	if p.state != "" {
+		if r := p.policy.Find(p.state); r.ID != "" {
+			p.play(r, phaseIdle, false)
+			return
+		}
 	}
-	if r, ok := p.choose("Idle"); ok {
+	if r, ok := p.chooseAt("Idle", now); ok {
 		p.play(r, phaseIdle, false)
 	}
 }
@@ -506,9 +556,15 @@ func (p *Pet) mustChoose(pool string) Rule {
 
 // boundary picks the next clip between clips, as Big Blue Fish's AnimationBoundary.
 func (p *Pet) boundary() {
-	if p.dragging || p.policy.Find(p.state).ID != "" {
+	if p.dragging {
 		p.playIdle()
 		return
+	}
+	if p.state != "" {
+		if r := p.policy.Find(p.state); r.ID != "" {
+			p.play(r, phaseIdle, false)
+			return
+		}
 	}
 	now := time.Now()
 	if c := p.pack.Clips; c.Daily != "" && now.Hour() == c.DailyHour {
@@ -522,12 +578,12 @@ func (p *Pet) boundary() {
 	}
 	if !now.Before(p.nextEvent) {
 		p.nextEvent = now.Add(p.eventInterval())
-		if r, ok := p.choose("Event"); ok {
+		if r, ok := p.chooseAt("Event", now); ok {
 			p.startEvent(r)
 			return
 		}
 	}
-	p.playIdle()
+	p.playIdleAt(now)
 }
 
 // startEvent plays an event, walking the window for one with a MoveKind.
@@ -539,7 +595,21 @@ func (p *Pet) startEvent(r Rule) {
 		return
 	}
 	f := desktop.Frame(p.cx)
-	m := &movement{rule: r, origin: core.Point{X: f.X, Y: f.Y}, start: f.X}
+	lead, tail, length := 2.0, 2.0, 10.0
+	if r.MoveKind == "Run" {
+		lead, tail = 1.75, 4.8
+	}
+	if r.sheet() {
+		// A sheet's frames walk all the way.
+		lead, tail, length = 0, 0, r.motion().Seconds()
+	}
+	m := &movement{
+		rule:    r,
+		origin:  core.Point{X: f.X, Y: f.Y},
+		start:   f.X,
+		lead:    lead,
+		invSpan: 1.0 / (length - lead - tail),
+	}
 	// Seventy points to the left, or to the right where the screen ends.
 	m.end = p.clampX(f.X - 70)
 	if d := m.end - m.start; d > -15 && d < 15 {
@@ -556,16 +626,7 @@ func (p *Pet) progress(position time.Duration) {
 	if m == nil || p.phase != phaseOutbound && p.phase != phaseReturn {
 		return
 	}
-	lead, tail := 2.0, 2.0
-	if m.rule.MoveKind == "Run" {
-		lead, tail = 1.75, 4.8
-	}
-	length := 10.0
-	if m.rule.sheet() {
-		// A sheet's frames walk all the way.
-		lead, tail, length = 0, 0, m.rule.motion().Seconds()
-	}
-	fraction := min(max((position.Seconds()-lead)/(length-lead-tail), 0), 1)
+	fraction := min(max((position.Seconds()-m.lead)*m.invSpan, 0), 1)
 	x := m.start + (m.end-m.start)*core.Points(fraction)
 	if m.hasLastX && m.lastX == x {
 		return
