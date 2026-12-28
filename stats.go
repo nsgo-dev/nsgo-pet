@@ -99,11 +99,16 @@ func installID(cx *core.Scope) string {
 	return id
 }
 
+type statsEvent struct {
+	Type    string       `json:"type"`
+	Payload statsPayload `json:"payload"`
+}
+
 // sendStats posts the queue's pageviews to Umami until it closes.
 func sendStats(queue <-chan statsPayload, agent string) {
 	client := &http.Client{Timeout: 10 * time.Second}
 	for p := range queue {
-		body, _ := json.Marshal(map[string]any{"type": "event", "payload": p})
+		body, _ := json.Marshal(statsEvent{Type: "event", Payload: p})
 		req, err := http.NewRequest(http.MethodPost, statsURL, bytes.NewReader(body))
 		if err != nil {
 			continue

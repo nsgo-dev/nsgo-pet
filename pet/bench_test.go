@@ -373,3 +373,46 @@ func BenchmarkClipPlayerTick(b *testing.B) {
 		app.Advance(40 * time.Millisecond)
 	}
 }
+
+func BenchmarkPetProgress(b *testing.B) {
+	packs, err := Load(os.DirFS("testdata/sheets"), "asset:pets")
+	if err != nil {
+		b.Fatal(err)
+	}
+	pack := packs[0]
+	var p *Pet
+	app := nsgotest.Start(b, func(cx *core.Scope) core.Node {
+		p = New(cx, pack, Options{Window: true})
+		return p.View()
+	}, linux)
+	p.phase = phaseOutbound
+	p.move = &movement{
+		rule:    Rule{MoveKind: "Run"},
+		origin:  core.Point{X: 500, Y: 300},
+		start:   500,
+		end:     430,
+		lead:    1.75,
+		invSpan: 1.0 / (10.0 - 1.75 - 4.8),
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; b.Loop(); i++ {
+		if i&1023 == 0 {
+			app.Window = app.Window[:0]
+		}
+		pos := time.Duration(1800+(i&63)*50) * time.Millisecond
+		p.progress(pos)
+	}
+}
+
+func BenchmarkRGBABufPool(b *testing.B) {
+	const w, h = 640, 360
+	// Prime once so steady-state clip restart reuse is measured.
+	putRGBABuf(getRGBABuf(w, h))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		buf := getRGBABuf(w, h)
+		putRGBABuf(buf)
+	}
+}

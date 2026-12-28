@@ -42,7 +42,7 @@ func fallbackSheetCache(p *Pack) *sheetCache {
 	if v, ok := fallbackArtCaches.Load(p); ok {
 		return v.(*sheetCache)
 	}
-	c := &sheetCache{data: make(map[string][]byte)}
+	c := &sheetCache{}
 	v, _ := fallbackArtCaches.LoadOrStore(p, c)
 	return v.(*sheetCache)
 }
@@ -57,11 +57,10 @@ func (p *Pack) image(src string) core.ImageSource {
 		cache = fallbackSheetCache(p)
 	}
 	name := strings.TrimPrefix(src, "/sheets/")
-	cache.mu.RLock()
-	data, ok := cache.data[name]
-	cache.mu.RUnlock()
-	if ok {
-		return core.ImageSource{Data: data}
+	if m := cache.snap.Load(); m != nil {
+		if data, ok := (*m)[name]; ok {
+			return core.ImageSource{Data: data}
+		}
 	}
 	data, err := fs.ReadFile(p.art, name)
 	if err != nil {
@@ -69,14 +68,26 @@ func (p *Pack) image(src string) core.ImageSource {
 		return core.ImageSource{}
 	}
 	cache.mu.Lock()
-	if cache.data == nil {
-		cache.data = make(map[string][]byte)
+	old := cache.snap.Load()
+	if old != nil {
+		if existing, exists := (*old)[name]; exists {
+			cache.mu.Unlock()
+			return core.ImageSource{Data: existing}
+		}
 	}
-	if existing, exists := cache.data[name]; exists {
-		data = existing
-	} else {
-		cache.data[name] = data
+	next := make(map[string][]byte, func() int {
+		if old != nil {
+			return len(*old) + 1
+		}
+		return 1
+	}())
+	if old != nil {
+		for k, v := range *old {
+			next[k] = v
+		}
 	}
+	next[name] = data
+	cache.snap.Store(&next)
 	cache.mu.Unlock()
 	return core.ImageSource{Data: data}
 }
@@ -112,6 +123,47 @@ func (v sheetView) Render(cx *core.Scope) core.Node {
 			loaded.Set("")
 		}
 	})
+	type sheetRunner struct {
+		frame      *core.Signal[int]
+		onProgress func(time.Duration)
+		onEnd      func()
+		cx         *core.Scope
+		pace       time.Duration
+		rest       time.Duration
+		steps      int
+		frameCount int
+		at, cur    int
+		start      time.Time
+		stepFn     func()
+		endFn      func()
+	}
+	runner := &sheetRunner{
+		frame:      frame,
+		onProgress: v.onProgress,
+		onEnd:      v.onEnd,
+	}
+	runner.endFn = func() {
+		if runner.rest == 0 {
+			runner.onEnd()
+			return
+		}
+		runner.cx.AfterFunc(runner.rest, runner.onEnd)
+	}
+	runner.stepFn = func() {
+		runner.at++
+		// The clip rests on its first frame.
+		runner.cur++
+		if runner.cur == runner.frameCount {
+			runner.cur = 0
+		}
+		runner.frame.Set(runner.cur)
+		runner.onProgress(runner.pace * time.Duration(runner.at))
+		if runner.at == runner.steps {
+			runner.endFn()
+			return
+		}
+		runner.cx.AfterFunc(max(runner.start.Add(runner.pace*time.Duration(runner.at+1)).Sub(runner.cx.Now()), 0), runner.stepFn)
+	}
 	cx.Effect(func() {
 		r, _ := v.clip()
 		v.run()
@@ -125,41 +177,19 @@ func (v sheetView) Render(cx *core.Scope) core.Node {
 		if !r.sheet() || !playing.Get() {
 			return
 		}
-		rest := time.Duration(r.RestMs) * time.Millisecond
-		end := func() {
-			if rest == 0 {
-				v.onEnd()
-				return
-			}
-			cx.AfterFunc(rest, v.onEnd)
-		}
+		runner.cx = cx
+		runner.rest = time.Duration(r.RestMs) * time.Millisecond
 		if still {
-			cx.AfterFunc(r.motion(), end)
+			cx.AfterFunc(r.motion(), runner.endFn)
 			return
 		}
-		pace := r.pace()
-		steps := r.steps()
-		frameCount := r.Frames
-		at, cur := 0, 0
+		runner.pace = r.pace()
+		runner.steps = r.steps()
+		runner.frameCount = r.Frames
+		runner.at, runner.cur = 0, 0
 		// Each frame is due from the clip's start, so that late timers do not add up and slow the clip.
-		start := cx.Now()
-		var step func()
-		step = func() {
-			at++
-			// The clip rests on its first frame.
-			cur++
-			if cur == frameCount {
-				cur = 0
-			}
-			frame.Set(cur)
-			v.onProgress(pace * time.Duration(at))
-			if at == steps {
-				end()
-				return
-			}
-			cx.AfterFunc(max(start.Add(pace*time.Duration(at+1)).Sub(cx.Now()), 0), step)
-		}
-		cx.AfterFunc(max(start.Add(pace).Sub(cx.Now()), 0), step)
+		runner.start = cx.Now()
+		cx.AfterFunc(max(runner.start.Add(runner.pace).Sub(cx.Now()), 0), runner.stepFn)
 	})
 	box := core.NewSignal(cx, core.Size{})
 	contained := func() core.Style {
