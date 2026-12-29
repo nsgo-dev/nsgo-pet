@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -49,22 +48,49 @@ type Pack struct {
 	artCache *sheetCache
 }
 
+type sheetEntry struct {
+	name string
+	data []byte
+}
+
+type sheetSnap struct {
+	entries []sheetEntry
+	byName  map[string][]byte
+}
+
 type sheetCache struct {
-	snap atomic.Pointer[map[string][]byte]
+	snap atomic.Pointer[sheetSnap]
 	mu   sync.Mutex
 }
 
 // Load reads every pet in fsys, each a directory at its top holding pet.json and animations.json, in the order of their IDs; base is where fsys's directories play from, such as "asset:pets" for resources/pets. With an empty base the pets play from fsys itself, such as an embed.FS that only some of the app's builds carry; their clips are then all sheets, as a video needs a path to play from. A pet that fails to load is left out, and the error names each one; the error is nil when every pet loads, and says so when none does.
 func Load(fsys fs.FS, base string) ([]*Pack, error) {
-	manifests, err := fs.Glob(fsys, "*/pet.json")
+	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
 		return nil, err
 	}
-	var packs []*Pack
+	packs := make([]*Pack, 0, len(entries))
 	var errs []error
-	for _, manifest := range manifests {
-		dir := path.Dir(manifest)
-		p, err := loadPack(fsys, dir)
+	for _, e := range entries {
+		dir := e.Name()
+		if !e.IsDir() {
+			if e.Type()&fs.ModeSymlink == 0 {
+				continue
+			}
+			info, err := fs.Stat(fsys, dir)
+			if err != nil || !info.IsDir() {
+				continue
+			}
+		}
+		manifest, err := fs.ReadFile(fsys, dir+"/pet.json")
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("%s: %w", dir, err))
+			continue
+		}
+		p, err := loadPackWithManifest(fsys, dir, manifest)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", dir, err))
 			continue
@@ -127,12 +153,8 @@ func sheets(fsys fs.FS, dir string, policy *Policy) (fs.FS, error) {
 	return art, nil
 }
 
-func loadPack(fsys fs.FS, dir string) (*Pack, error) {
+func loadPackWithManifest(fsys fs.FS, dir string, data []byte) (*Pack, error) {
 	p := &Pack{ID: dir}
-	data, err := fs.ReadFile(fsys, dir+"/pet.json")
-	if err != nil {
-		return nil, err
-	}
 	if err := json.Unmarshal(data, p); err != nil {
 		return nil, fmt.Errorf("pet.json: %w", err)
 	}

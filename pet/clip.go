@@ -261,10 +261,68 @@ var (
 	bt709Full    = yuvMatrix{256, 403, 48, 120, 475}
 )
 
+// yuvLUT holds precomputed 8.8 fixed-point YUV-to-RGB tables for one color
+// matrix/range. y[v] folds the black-level offset, +128 rounding, and
+// +clampOffset<<8 bias so (y[Y] + chroma) >> 8 is always in [0, 1023].
+type yuvLUT struct {
+	y  [256]int32
+	rv [256]int32
+	gu [256]int32
+	gv [256]int32
+	bu [256]int32
+}
+
+const clampOffset = 384
+
+var (
+	bt601LimitedLUT yuvLUT
+	bt709LimitedLUT yuvLUT
+	bt601FullLUT    yuvLUT
+	bt709FullLUT    yuvLUT
+	clampTab        [1024]uint8
+	// uniformAlphaWord[a] holds 8 copies of byte a in little-endian order.
+	uniformAlphaWord [256]uint64
+)
+
 // premulTab[a][v] = round(v*a / 255) for all 8-bit values v and alpha a.
 var premulTab [256][256]uint8
 
+func buildYUVLUT(m yuvMatrix, black int32) yuvLUT {
+	var l yuvLUT
+	bias := 128 - m.y*black + clampOffset<<8
+	for i := range int32(256) {
+		l.y[i] = m.y*i + bias
+		c := i - 128
+		l.rv[i] = m.rv * c
+		l.gu[i] = -m.gu * c
+		l.gv[i] = -m.gv * c
+		l.bu[i] = m.bu * c
+	}
+	return l
+}
+
 func init() {
+	bt601LimitedLUT = buildYUVLUT(bt601Limited, 16)
+	bt709LimitedLUT = buildYUVLUT(bt709Limited, 16)
+	bt601FullLUT = buildYUVLUT(bt601Full, 0)
+	bt709FullLUT = buildYUVLUT(bt709Full, 0)
+	for i := range clampTab {
+		v := i - clampOffset
+		if v < 0 {
+			clampTab[i] = 0
+		} else if v > 255 {
+			clampTab[i] = 255
+		} else {
+			clampTab[i] = uint8(v)
+		}
+	}
+	for a := range 256 {
+		var b [8]byte
+		for k := range b {
+			b[k] = byte(a)
+		}
+		uniformAlphaWord[a] = binary.LittleEndian.Uint64(b[:])
+	}
 	for a := 1; a < 256; a++ {
 		for v := range 256 {
 			premulTab[a][v] = uint8((v*a + 127) / 255)
@@ -278,32 +336,27 @@ func (p *yuvPlanes) toRGBA(dst *image.RGBA, a *yuvPlanes) {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	m := bt601Limited
+	lut := &bt601LimitedLUT
 	switch {
 	case p.bt709 && p.fullRange:
-		m = bt709Full
+		lut = &bt709FullLUT
 	case p.bt709:
-		m = bt709Limited
+		lut = &bt709LimitedLUT
 	case p.fullRange:
-		m = bt601Full
+		lut = &bt601FullLUT
 	}
-	var black int32 = 16
-	if p.fullRange {
-		black = 0
-	}
-	// Fold rounding (+128) and black-level offset (-m.y*black) into the per-2x2 chroma offsets.
-	bias := 128 - m.y*black
 	if a == nil {
-		p.toRGBAOpaque(dst, m, bias, w, h)
+		p.toRGBAOpaque(dst, lut, w, h)
 		return
 	}
-	p.toRGBAAlpha(dst, a, m, bias, w, h)
+	p.toRGBAAlpha(dst, a, lut, w, h)
 }
 
-func (p *yuvPlanes) toRGBAOpaque(dst *image.RGBA, m yuvMatrix, bias int32, w, h int) {
+func (p *yuvPlanes) toRGBAOpaque(dst *image.RGBA, lut *yuvLUT, w, h int) {
 	cw := (w + 1) >> 1
-	pairs := w >> 1
-	yScale, rv, gu, gv, bu := m.y, m.rv, m.gu, m.gv, m.bu
+	yTab := &lut.y
+	rvTab, guTab, gvTab, buTab := &lut.rv, &lut.gu, &lut.gv, &lut.bu
+	ct := &clampTab
 	for row := 0; row+1 < h; row += 2 {
 		y0 := p.y[row*p.yStride : row*p.yStride+w]
 		y1 := p.y[(row+1)*p.yStride : (row+1)*p.yStride+w]
@@ -313,40 +366,78 @@ func (p *yuvPlanes) toRGBAOpaque(dst *image.RGBA, m yuvMatrix, bias int32, w, h 
 		vs := p.v[vrow : vrow+cw]
 		out0 := dst.Pix[row*dst.Stride : row*dst.Stride+4*w]
 		out1 := dst.Pix[(row+1)*dst.Stride : (row+1)*dst.Stride+4*w]
-		if pairs > 0 {
-			py0 := y0[:pairs*2]
-			py1 := y1[:pairs*2]
-			pus := us[:pairs]
-			pvs := vs[:pairs]
-			po0 := out0[:pairs*8]
-			po1 := out1[:pairs*8]
-			for cc := range pairs {
-				d := int32(pus[cc]) - 128
-				e := int32(pvs[cc]) - 128
-				rvE := rv*e + bias
-				gUV := -gu*d - gv*e + bias
-				buD := bu*d + bias
-				col := cc * 2
-				p00 := packOpaquePixel(int32(py0[col]), yScale, rvE, gUV, buD)
-				p01 := packOpaquePixel(int32(py0[col+1]), yScale, rvE, gUV, buD)
-				p10 := packOpaquePixel(int32(py1[col]), yScale, rvE, gUV, buD)
-				p11 := packOpaquePixel(int32(py1[col+1]), yScale, rvE, gUV, buD)
-				o := cc * 8
-				binary.LittleEndian.PutUint64(po0[o:], uint64(p00)|uint64(p01)<<32)
-				binary.LittleEndian.PutUint64(po1[o:], uint64(p10)|uint64(p11)<<32)
-			}
-		}
-		if w&1 != 0 {
-			col := w - 1
+		col := 0
+		for ; col+8 <= w; col += 8 {
 			cc := col >> 1
-			d := int32(us[cc]) - 128
-			e := int32(vs[cc]) - 128
-			rvE := rv*e + bias
-			gUV := -gu*d - gv*e + bias
-			buD := bu*d + bias
 			o := col << 2
-			binary.LittleEndian.PutUint32(out0[o:], packOpaquePixel(int32(y0[col]), yScale, rvE, gUV, buD))
-			binary.LittleEndian.PutUint32(out1[o:], packOpaquePixel(int32(y1[col]), yScale, rvE, gUV, buD))
+			pus := us[cc : cc+4]
+			pvs := vs[cc : cc+4]
+			py0 := y0[col : col+8]
+			py1 := y1[col : col+8]
+			o0 := out0[o : o+32]
+			o1 := out1[o : o+32]
+			_ = pus[3]
+			_ = pvs[3]
+			_ = py0[7]
+			_ = py1[7]
+			_ = o0[31]
+			_ = o1[31]
+
+			u0, v0 := pus[0], pvs[0]
+			rvE, gUV, buD := rvTab[v0], guTab[u0]+gvTab[v0], buTab[u0]
+			p00 := packOpaqueLUT(yTab[py0[0]], rvE, gUV, buD, ct)
+			p01 := packOpaqueLUT(yTab[py0[1]], rvE, gUV, buD, ct)
+			p10 := packOpaqueLUT(yTab[py1[0]], rvE, gUV, buD, ct)
+			p11 := packOpaqueLUT(yTab[py1[1]], rvE, gUV, buD, ct)
+			binary.LittleEndian.PutUint64(o0[0:8], uint64(p00)|uint64(p01)<<32)
+			binary.LittleEndian.PutUint64(o1[0:8], uint64(p10)|uint64(p11)<<32)
+
+			u1, v1 := pus[1], pvs[1]
+			rvE, gUV, buD = rvTab[v1], guTab[u1]+gvTab[v1], buTab[u1]
+			p00 = packOpaqueLUT(yTab[py0[2]], rvE, gUV, buD, ct)
+			p01 = packOpaqueLUT(yTab[py0[3]], rvE, gUV, buD, ct)
+			p10 = packOpaqueLUT(yTab[py1[2]], rvE, gUV, buD, ct)
+			p11 = packOpaqueLUT(yTab[py1[3]], rvE, gUV, buD, ct)
+			binary.LittleEndian.PutUint64(o0[8:16], uint64(p00)|uint64(p01)<<32)
+			binary.LittleEndian.PutUint64(o1[8:16], uint64(p10)|uint64(p11)<<32)
+
+			u2, v2 := pus[2], pvs[2]
+			rvE, gUV, buD = rvTab[v2], guTab[u2]+gvTab[v2], buTab[u2]
+			p00 = packOpaqueLUT(yTab[py0[4]], rvE, gUV, buD, ct)
+			p01 = packOpaqueLUT(yTab[py0[5]], rvE, gUV, buD, ct)
+			p10 = packOpaqueLUT(yTab[py1[4]], rvE, gUV, buD, ct)
+			p11 = packOpaqueLUT(yTab[py1[5]], rvE, gUV, buD, ct)
+			binary.LittleEndian.PutUint64(o0[16:24], uint64(p00)|uint64(p01)<<32)
+			binary.LittleEndian.PutUint64(o1[16:24], uint64(p10)|uint64(p11)<<32)
+
+			u3, v3 := pus[3], pvs[3]
+			rvE, gUV, buD = rvTab[v3], guTab[u3]+gvTab[v3], buTab[u3]
+			p00 = packOpaqueLUT(yTab[py0[6]], rvE, gUV, buD, ct)
+			p01 = packOpaqueLUT(yTab[py0[7]], rvE, gUV, buD, ct)
+			p10 = packOpaqueLUT(yTab[py1[6]], rvE, gUV, buD, ct)
+			p11 = packOpaqueLUT(yTab[py1[7]], rvE, gUV, buD, ct)
+			binary.LittleEndian.PutUint64(o0[24:32], uint64(p00)|uint64(p01)<<32)
+			binary.LittleEndian.PutUint64(o1[24:32], uint64(p10)|uint64(p11)<<32)
+		}
+		for ; col+1 < w; col += 2 {
+			cc := col >> 1
+			u, v := us[cc], vs[cc]
+			rvE, gUV, buD := rvTab[v], guTab[u]+gvTab[v], buTab[u]
+			p00 := packOpaqueLUT(yTab[y0[col]], rvE, gUV, buD, ct)
+			p01 := packOpaqueLUT(yTab[y0[col+1]], rvE, gUV, buD, ct)
+			p10 := packOpaqueLUT(yTab[y1[col]], rvE, gUV, buD, ct)
+			p11 := packOpaqueLUT(yTab[y1[col+1]], rvE, gUV, buD, ct)
+			o := col << 2
+			binary.LittleEndian.PutUint64(out0[o:], uint64(p00)|uint64(p01)<<32)
+			binary.LittleEndian.PutUint64(out1[o:], uint64(p10)|uint64(p11)<<32)
+		}
+		if col < w {
+			cc := col >> 1
+			u, v := us[cc], vs[cc]
+			rvE, gUV, buD := rvTab[v], guTab[u]+gvTab[v], buTab[u]
+			o := col << 2
+			binary.LittleEndian.PutUint32(out0[o:], packOpaqueLUT(yTab[y0[col]], rvE, gUV, buD, ct))
+			binary.LittleEndian.PutUint32(out1[o:], packOpaqueLUT(yTab[y1[col]], rvE, gUV, buD, ct))
 		}
 	}
 	if h&1 != 0 {
@@ -357,39 +448,34 @@ func (p *yuvPlanes) toRGBAOpaque(dst *image.RGBA, m yuvMatrix, bias int32, w, h 
 		us := p.u[urow : urow+cw]
 		vs := p.v[vrow : vrow+cw]
 		out0 := dst.Pix[row*dst.Stride : row*dst.Stride+4*w]
-		if pairs > 0 {
-			py0 := y0[:pairs*2]
-			pus := us[:pairs]
-			pvs := vs[:pairs]
-			po0 := out0[:pairs*8]
-			for cc := range pairs {
-				d := int32(pus[cc]) - 128
-				e := int32(pvs[cc]) - 128
-				rvE := rv*e + bias
-				gUV := -gu*d - gv*e + bias
-				buD := bu*d + bias
-				col := cc * 2
-				p00 := packOpaquePixel(int32(py0[col]), yScale, rvE, gUV, buD)
-				p01 := packOpaquePixel(int32(py0[col+1]), yScale, rvE, gUV, buD)
-				binary.LittleEndian.PutUint64(po0[cc*8:], uint64(p00)|uint64(p01)<<32)
-			}
-		}
-		if w&1 != 0 {
-			col := w - 1
+		col := 0
+		for ; col+1 < w; col += 2 {
 			cc := col >> 1
-			d := int32(us[cc]) - 128
-			e := int32(vs[cc]) - 128
-			rvE := rv*e + bias
-			gUV := -gu*d - gv*e + bias
-			buD := bu*d + bias
-			binary.LittleEndian.PutUint32(out0[col<<2:], packOpaquePixel(int32(y0[col]), yScale, rvE, gUV, buD))
+			u, v := us[cc], vs[cc]
+			rvE, gUV, buD := rvTab[v], guTab[u]+gvTab[v], buTab[u]
+			p00 := packOpaqueLUT(yTab[y0[col]], rvE, gUV, buD, ct)
+			p01 := packOpaqueLUT(yTab[y0[col+1]], rvE, gUV, buD, ct)
+			binary.LittleEndian.PutUint64(out0[col<<2:], uint64(p00)|uint64(p01)<<32)
+		}
+		if col < w {
+			cc := col >> 1
+			u, v := us[cc], vs[cc]
+			rvE, gUV, buD := rvTab[v], guTab[u]+gvTab[v], buTab[u]
+			binary.LittleEndian.PutUint32(out0[col<<2:], packOpaqueLUT(yTab[y0[col]], rvE, gUV, buD, ct))
 		}
 	}
 }
 
-func (p *yuvPlanes) toRGBAAlpha(dst *image.RGBA, a *yuvPlanes, m yuvMatrix, bias int32, w, h int) {
+func (p *yuvPlanes) toRGBAAlpha(dst *image.RGBA, a *yuvPlanes, lut *yuvLUT, w, h int) {
 	cw := (w + 1) >> 1
-	yScale, rv, gu, gv, bu := m.y, m.rv, m.gu, m.gv, m.bu
+	yTab := &lut.y
+	rvTab, guTab, gvTab, buTab := &lut.rv, &lut.gu, &lut.gv, &lut.bu
+	ct := &clampTab
+	var (
+		pClamp      [1024]uint8
+		pClampAlpha uint8
+		pClampReady bool
+	)
 	for row := 0; row+1 < h; row += 2 {
 		y0 := p.y[row*p.yStride : row*p.yStride+w]
 		y1 := p.y[(row+1)*p.yStride : (row+1)*p.yStride+w]
@@ -404,7 +490,7 @@ func (p *yuvPlanes) toRGBAAlpha(dst *image.RGBA, a *yuvPlanes, m yuvMatrix, bias
 
 		col := 0
 		for col+1 < w {
-			if col&7 == 0 && col+8 <= w {
+			if col+8 <= w {
 				a0 := binary.LittleEndian.Uint64(as0[col:])
 				a1 := binary.LittleEndian.Uint64(as1[col:])
 				if a0|a1 == 0 {
@@ -427,21 +513,49 @@ func (p *yuvPlanes) toRGBAAlpha(dst *image.RGBA, a *yuvPlanes, m yuvMatrix, bias
 						py1 := y1[col : col+8]
 						o0 := out0[o : o+32]
 						o1 := out1[o : o+32]
-						for k := range 4 {
-							d := int32(pus[k]) - 128
-							e := int32(pvs[k]) - 128
-							rvE := rv*e + bias
-							gUV := -gu*d - gv*e + bias
-							buD := bu*d + bias
-							c2 := k * 2
-							p00 := packOpaquePixel(int32(py0[c2]), yScale, rvE, gUV, buD)
-							p01 := packOpaquePixel(int32(py0[c2+1]), yScale, rvE, gUV, buD)
-							p10 := packOpaquePixel(int32(py1[c2]), yScale, rvE, gUV, buD)
-							p11 := packOpaquePixel(int32(py1[c2+1]), yScale, rvE, gUV, buD)
-							ok := k * 8
-							binary.LittleEndian.PutUint64(o0[ok:], uint64(p00)|uint64(p01)<<32)
-							binary.LittleEndian.PutUint64(o1[ok:], uint64(p10)|uint64(p11)<<32)
-						}
+						_ = pus[3]
+						_ = pvs[3]
+						_ = py0[7]
+						_ = py1[7]
+						_ = o0[31]
+						_ = o1[31]
+
+						u0, v0 := pus[0], pvs[0]
+						rvE, gUV, buD := rvTab[v0], guTab[u0]+gvTab[v0], buTab[u0]
+						p00 := packOpaqueLUT(yTab[py0[0]], rvE, gUV, buD, ct)
+						p01 := packOpaqueLUT(yTab[py0[1]], rvE, gUV, buD, ct)
+						p10 := packOpaqueLUT(yTab[py1[0]], rvE, gUV, buD, ct)
+						p11 := packOpaqueLUT(yTab[py1[1]], rvE, gUV, buD, ct)
+						binary.LittleEndian.PutUint64(o0[0:8], uint64(p00)|uint64(p01)<<32)
+						binary.LittleEndian.PutUint64(o1[0:8], uint64(p10)|uint64(p11)<<32)
+
+						u1, v1 := pus[1], pvs[1]
+						rvE, gUV, buD = rvTab[v1], guTab[u1]+gvTab[v1], buTab[u1]
+						p00 = packOpaqueLUT(yTab[py0[2]], rvE, gUV, buD, ct)
+						p01 = packOpaqueLUT(yTab[py0[3]], rvE, gUV, buD, ct)
+						p10 = packOpaqueLUT(yTab[py1[2]], rvE, gUV, buD, ct)
+						p11 = packOpaqueLUT(yTab[py1[3]], rvE, gUV, buD, ct)
+						binary.LittleEndian.PutUint64(o0[8:16], uint64(p00)|uint64(p01)<<32)
+						binary.LittleEndian.PutUint64(o1[8:16], uint64(p10)|uint64(p11)<<32)
+
+						u2, v2 := pus[2], pvs[2]
+						rvE, gUV, buD = rvTab[v2], guTab[u2]+gvTab[v2], buTab[u2]
+						p00 = packOpaqueLUT(yTab[py0[4]], rvE, gUV, buD, ct)
+						p01 = packOpaqueLUT(yTab[py0[5]], rvE, gUV, buD, ct)
+						p10 = packOpaqueLUT(yTab[py1[4]], rvE, gUV, buD, ct)
+						p11 = packOpaqueLUT(yTab[py1[5]], rvE, gUV, buD, ct)
+						binary.LittleEndian.PutUint64(o0[16:24], uint64(p00)|uint64(p01)<<32)
+						binary.LittleEndian.PutUint64(o1[16:24], uint64(p10)|uint64(p11)<<32)
+
+						u3, v3 := pus[3], pvs[3]
+						rvE, gUV, buD = rvTab[v3], guTab[u3]+gvTab[v3], buTab[u3]
+						p00 = packOpaqueLUT(yTab[py0[6]], rvE, gUV, buD, ct)
+						p01 = packOpaqueLUT(yTab[py0[7]], rvE, gUV, buD, ct)
+						p10 = packOpaqueLUT(yTab[py1[6]], rvE, gUV, buD, ct)
+						p11 = packOpaqueLUT(yTab[py1[7]], rvE, gUV, buD, ct)
+						binary.LittleEndian.PutUint64(o0[24:32], uint64(p00)|uint64(p01)<<32)
+						binary.LittleEndian.PutUint64(o1[24:32], uint64(p10)|uint64(p11)<<32)
+
 						col += 8
 						if col+8 > w || (binary.LittleEndian.Uint64(as0[col:])&binary.LittleEndian.Uint64(as1[col:])) != ^uint64(0) {
 							break
@@ -450,10 +564,19 @@ func (p *yuvPlanes) toRGBAAlpha(dst *image.RGBA, a *yuvPlanes, m yuvMatrix, bias
 					continue
 				}
 				alphaByte := byte(a0)
-				alphaWord := uint64(alphaByte) * 0x0101010101010101
+				alphaWord := uniformAlphaWord[alphaByte]
 				if a0 == alphaWord && a1 == alphaWord {
-					pt := &premulTab[alphaByte]
+					if !pClampReady || pClampAlpha != alphaByte {
+						clear(pClamp[:clampOffset])
+						copy(pClamp[clampOffset:clampOffset+256], premulTab[alphaByte][:])
+						for i := clampOffset + 256; i < len(pClamp); i++ {
+							pClamp[i] = alphaByte
+						}
+						pClampAlpha = alphaByte
+						pClampReady = true
+					}
 					aShift := uint32(alphaByte) << 24
+					pct := &pClamp
 					for {
 						o := col << 2
 						cc := col >> 1
@@ -463,21 +586,49 @@ func (p *yuvPlanes) toRGBAAlpha(dst *image.RGBA, a *yuvPlanes, m yuvMatrix, bias
 						py1 := y1[col : col+8]
 						o0 := out0[o : o+32]
 						o1 := out1[o : o+32]
-						for k := range 4 {
-							d := int32(pus[k]) - 128
-							e := int32(pvs[k]) - 128
-							rvE := rv*e + bias
-							gUV := -gu*d - gv*e + bias
-							buD := bu*d + bias
-							c2 := k * 2
-							p00 := packPremulWithTab(int32(py0[c2]), yScale, rvE, gUV, buD, pt, aShift)
-							p01 := packPremulWithTab(int32(py0[c2+1]), yScale, rvE, gUV, buD, pt, aShift)
-							p10 := packPremulWithTab(int32(py1[c2]), yScale, rvE, gUV, buD, pt, aShift)
-							p11 := packPremulWithTab(int32(py1[c2+1]), yScale, rvE, gUV, buD, pt, aShift)
-							ok := k * 8
-							binary.LittleEndian.PutUint64(o0[ok:], uint64(p00)|uint64(p01)<<32)
-							binary.LittleEndian.PutUint64(o1[ok:], uint64(p10)|uint64(p11)<<32)
-						}
+						_ = pus[3]
+						_ = pvs[3]
+						_ = py0[7]
+						_ = py1[7]
+						_ = o0[31]
+						_ = o1[31]
+
+						u0, v0 := pus[0], pvs[0]
+						rvE, gUV, buD := rvTab[v0], guTab[u0]+gvTab[v0], buTab[u0]
+						p00 := packPremulClampLUT(yTab[py0[0]], rvE, gUV, buD, pct, aShift)
+						p01 := packPremulClampLUT(yTab[py0[1]], rvE, gUV, buD, pct, aShift)
+						p10 := packPremulClampLUT(yTab[py1[0]], rvE, gUV, buD, pct, aShift)
+						p11 := packPremulClampLUT(yTab[py1[1]], rvE, gUV, buD, pct, aShift)
+						binary.LittleEndian.PutUint64(o0[0:8], uint64(p00)|uint64(p01)<<32)
+						binary.LittleEndian.PutUint64(o1[0:8], uint64(p10)|uint64(p11)<<32)
+
+						u1, v1 := pus[1], pvs[1]
+						rvE, gUV, buD = rvTab[v1], guTab[u1]+gvTab[v1], buTab[u1]
+						p00 = packPremulClampLUT(yTab[py0[2]], rvE, gUV, buD, pct, aShift)
+						p01 = packPremulClampLUT(yTab[py0[3]], rvE, gUV, buD, pct, aShift)
+						p10 = packPremulClampLUT(yTab[py1[2]], rvE, gUV, buD, pct, aShift)
+						p11 = packPremulClampLUT(yTab[py1[3]], rvE, gUV, buD, pct, aShift)
+						binary.LittleEndian.PutUint64(o0[8:16], uint64(p00)|uint64(p01)<<32)
+						binary.LittleEndian.PutUint64(o1[8:16], uint64(p10)|uint64(p11)<<32)
+
+						u2, v2 := pus[2], pvs[2]
+						rvE, gUV, buD = rvTab[v2], guTab[u2]+gvTab[v2], buTab[u2]
+						p00 = packPremulClampLUT(yTab[py0[4]], rvE, gUV, buD, pct, aShift)
+						p01 = packPremulClampLUT(yTab[py0[5]], rvE, gUV, buD, pct, aShift)
+						p10 = packPremulClampLUT(yTab[py1[4]], rvE, gUV, buD, pct, aShift)
+						p11 = packPremulClampLUT(yTab[py1[5]], rvE, gUV, buD, pct, aShift)
+						binary.LittleEndian.PutUint64(o0[16:24], uint64(p00)|uint64(p01)<<32)
+						binary.LittleEndian.PutUint64(o1[16:24], uint64(p10)|uint64(p11)<<32)
+
+						u3, v3 := pus[3], pvs[3]
+						rvE, gUV, buD = rvTab[v3], guTab[u3]+gvTab[v3], buTab[u3]
+						p00 = packPremulClampLUT(yTab[py0[6]], rvE, gUV, buD, pct, aShift)
+						p01 = packPremulClampLUT(yTab[py0[7]], rvE, gUV, buD, pct, aShift)
+						p10 = packPremulClampLUT(yTab[py1[6]], rvE, gUV, buD, pct, aShift)
+						p11 = packPremulClampLUT(yTab[py1[7]], rvE, gUV, buD, pct, aShift)
+						binary.LittleEndian.PutUint64(o0[24:32], uint64(p00)|uint64(p01)<<32)
+						binary.LittleEndian.PutUint64(o1[24:32], uint64(p10)|uint64(p11)<<32)
+
 						col += 8
 						if col+8 > w || binary.LittleEndian.Uint64(as0[col:]) != alphaWord || binary.LittleEndian.Uint64(as1[col:]) != alphaWord {
 							break
@@ -496,16 +647,13 @@ func (p *yuvPlanes) toRGBAAlpha(dst *image.RGBA, a *yuvPlanes, m yuvMatrix, bias
 				continue
 			}
 			cc := col >> 1
-			d := int32(us[cc]) - 128
-			e := int32(vs[cc]) - 128
-			rvE := rv*e + bias
-			gUV := -gu*d - gv*e + bias
-			buD := bu*d + bias
+			u, v := us[cc], vs[cc]
+			rvE, gUV, buD := rvTab[v], guTab[u]+gvTab[v], buTab[u]
 			if a00&a01&a10&a11 == 255 {
-				p00 := packOpaquePixel(int32(y0[col]), yScale, rvE, gUV, buD)
-				p01 := packOpaquePixel(int32(y0[col+1]), yScale, rvE, gUV, buD)
-				p10 := packOpaquePixel(int32(y1[col]), yScale, rvE, gUV, buD)
-				p11 := packOpaquePixel(int32(y1[col+1]), yScale, rvE, gUV, buD)
+				p00 := packOpaqueLUT(yTab[y0[col]], rvE, gUV, buD, ct)
+				p01 := packOpaqueLUT(yTab[y0[col+1]], rvE, gUV, buD, ct)
+				p10 := packOpaqueLUT(yTab[y1[col]], rvE, gUV, buD, ct)
+				p11 := packOpaqueLUT(yTab[y1[col+1]], rvE, gUV, buD, ct)
 				binary.LittleEndian.PutUint64(out0[o:], uint64(p00)|uint64(p01)<<32)
 				binary.LittleEndian.PutUint64(out1[o:], uint64(p10)|uint64(p11)<<32)
 				col += 2
@@ -513,16 +661,16 @@ func (p *yuvPlanes) toRGBAAlpha(dst *image.RGBA, a *yuvPlanes, m yuvMatrix, bias
 			}
 			var p00, p01, p10, p11 uint32
 			if a00 != 0 {
-				p00 = packPremulYUV(int32(y0[col]), yScale, rvE, gUV, buD, a00)
+				p00 = packPremulLUT(yTab[y0[col]], rvE, gUV, buD, a00, ct)
 			}
 			if a01 != 0 {
-				p01 = packPremulYUV(int32(y0[col+1]), yScale, rvE, gUV, buD, a01)
+				p01 = packPremulLUT(yTab[y0[col+1]], rvE, gUV, buD, a01, ct)
 			}
 			if a10 != 0 {
-				p10 = packPremulYUV(int32(y1[col]), yScale, rvE, gUV, buD, a10)
+				p10 = packPremulLUT(yTab[y1[col]], rvE, gUV, buD, a10, ct)
 			}
 			if a11 != 0 {
-				p11 = packPremulYUV(int32(y1[col+1]), yScale, rvE, gUV, buD, a11)
+				p11 = packPremulLUT(yTab[y1[col+1]], rvE, gUV, buD, a11, ct)
 			}
 			binary.LittleEndian.PutUint64(out0[o:], uint64(p00)|uint64(p01)<<32)
 			binary.LittleEndian.PutUint64(out1[o:], uint64(p10)|uint64(p11)<<32)
@@ -536,17 +684,14 @@ func (p *yuvPlanes) toRGBAAlpha(dst *image.RGBA, a *yuvPlanes, m yuvMatrix, bias
 				binary.LittleEndian.PutUint32(out1[o:], 0)
 			} else {
 				cc := col >> 1
-				d := int32(us[cc]) - 128
-				e := int32(vs[cc]) - 128
-				rvE := rv*e + bias
-				gUV := -gu*d - gv*e + bias
-				buD := bu*d + bias
+				u, v := us[cc], vs[cc]
+				rvE, gUV, buD := rvTab[v], guTab[u]+gvTab[v], buTab[u]
 				var p00, p10 uint32
 				if a00 != 0 {
-					p00 = packPremulYUV(int32(y0[col]), yScale, rvE, gUV, buD, a00)
+					p00 = packPremulLUT(yTab[y0[col]], rvE, gUV, buD, a00, ct)
 				}
 				if a10 != 0 {
-					p10 = packPremulYUV(int32(y1[col]), yScale, rvE, gUV, buD, a10)
+					p10 = packPremulLUT(yTab[y1[col]], rvE, gUV, buD, a10, ct)
 				}
 				binary.LittleEndian.PutUint32(out0[o:], p00)
 				binary.LittleEndian.PutUint32(out1[o:], p10)
@@ -571,17 +716,14 @@ func (p *yuvPlanes) toRGBAAlpha(dst *image.RGBA, a *yuvPlanes, m yuvMatrix, bias
 				continue
 			}
 			cc := col >> 1
-			d := int32(us[cc]) - 128
-			e := int32(vs[cc]) - 128
-			rvE := rv*e + bias
-			gUV := -gu*d - gv*e + bias
-			buD := bu*d + bias
+			u, v := us[cc], vs[cc]
+			rvE, gUV, buD := rvTab[v], guTab[u]+gvTab[v], buTab[u]
 			var p00, p01 uint32
 			if a00 != 0 {
-				p00 = packPremulYUV(int32(y0[col]), yScale, rvE, gUV, buD, a00)
+				p00 = packPremulLUT(yTab[y0[col]], rvE, gUV, buD, a00, ct)
 			}
 			if a01 != 0 {
-				p01 = packPremulYUV(int32(y0[col+1]), yScale, rvE, gUV, buD, a01)
+				p01 = packPremulLUT(yTab[y0[col+1]], rvE, gUV, buD, a01, ct)
 			}
 			binary.LittleEndian.PutUint64(out0[o:], uint64(p00)|uint64(p01)<<32)
 		}
@@ -592,35 +734,34 @@ func (p *yuvPlanes) toRGBAAlpha(dst *image.RGBA, a *yuvPlanes, m yuvMatrix, bias
 				binary.LittleEndian.PutUint32(out0[o:], 0)
 			} else {
 				cc := col >> 1
-				d := int32(us[cc]) - 128
-				e := int32(vs[cc]) - 128
-				rvE := rv*e + bias
-				gUV := -gu*d - gv*e + bias
-				buD := bu*d + bias
-				binary.LittleEndian.PutUint32(out0[o:], packPremulYUV(int32(y0[col]), yScale, rvE, gUV, buD, a00))
+				u, v := us[cc], vs[cc]
+				rvE, gUV, buD := rvTab[v], guTab[u]+gvTab[v], buTab[u]
+				binary.LittleEndian.PutUint32(out0[o:], packPremulLUT(yTab[y0[col]], rvE, gUV, buD, a00, ct))
 			}
 		}
 	}
 }
 
-func packOpaquePixel(y, yScale, rvE, gUV, buD int32) uint32 {
-	c := yScale * y
-	r := clamp8((c + rvE) >> 8)
-	g := clamp8((c + gUV) >> 8)
-	b := clamp8((c + buD) >> 8)
+func packOpaqueLUT(c, rvE, gUV, buD int32, ct *[1024]uint8) uint32 {
+	r := ct[((c+rvE)>>8)&1023]
+	g := ct[((c+gUV)>>8)&1023]
+	b := ct[((c+buD)>>8)&1023]
 	return uint32(r) | uint32(g)<<8 | uint32(b)<<16 | 0xff000000
 }
 
-func packPremulWithTab(y, yScale, rvE, gUV, buD int32, pt *[256]uint8, aShift uint32) uint32 {
-	c := yScale * y
-	r := clamp8((c + rvE) >> 8)
-	g := clamp8((c + gUV) >> 8)
-	b := clamp8((c + buD) >> 8)
-	return uint32(pt[r]) | uint32(pt[g])<<8 | uint32(pt[b])<<16 | aShift
+func packPremulClampLUT(c, rvE, gUV, buD int32, pct *[1024]uint8, aShift uint32) uint32 {
+	r := pct[((c+rvE)>>8)&1023]
+	g := pct[((c+gUV)>>8)&1023]
+	b := pct[((c+buD)>>8)&1023]
+	return uint32(r) | uint32(g)<<8 | uint32(b)<<16 | aShift
 }
 
-func packPremulYUV(y, yScale, rvE, gUV, buD int32, alpha uint8) uint32 {
-	return packPremulWithTab(y, yScale, rvE, gUV, buD, &premulTab[alpha], uint32(alpha)<<24)
+func packPremulLUT(c, rvE, gUV, buD int32, alpha uint8, ct *[1024]uint8) uint32 {
+	r := ct[((c+rvE)>>8)&1023]
+	g := ct[((c+gUV)>>8)&1023]
+	b := ct[((c+buD)>>8)&1023]
+	pt := &premulTab[alpha]
+	return uint32(pt[r]) | uint32(pt[g])<<8 | uint32(pt[b])<<16 | uint32(alpha)<<24
 }
 
 func packPremul(r, g, b, alpha uint8) uint32 {

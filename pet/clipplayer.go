@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -68,14 +69,53 @@ type inboxFrame struct {
 	buf  *image.RGBA
 }
 
-type rgbaPoolKey struct{ w, h int }
+type rgbaPoolEntry struct {
+	w, h int
+	pool *sync.Pool
+}
 
-var rgbaPools sync.Map // rgbaPoolKey -> *sync.Pool
+var (
+	rgbaPoolsSnap atomic.Pointer[[]rgbaPoolEntry]
+	rgbaPoolsMu   sync.Mutex
+)
+
+func lookupRGBAPool(w, h int) *sync.Pool {
+	if s := rgbaPoolsSnap.Load(); s != nil {
+		for _, e := range *s {
+			if e.w == w && e.h == h {
+				return e.pool
+			}
+		}
+	}
+	return nil
+}
+
+func getOrCreateRGBAPool(w, h int) *sync.Pool {
+	if p := lookupRGBAPool(w, h); p != nil {
+		return p
+	}
+	rgbaPoolsMu.Lock()
+	defer rgbaPoolsMu.Unlock()
+	var old []rgbaPoolEntry
+	if s := rgbaPoolsSnap.Load(); s != nil {
+		old = *s
+		for _, e := range old {
+			if e.w == w && e.h == h {
+				return e.pool
+			}
+		}
+	}
+	p := &sync.Pool{}
+	next := make([]rgbaPoolEntry, len(old)+1)
+	copy(next, old)
+	next[len(old)] = rgbaPoolEntry{w: w, h: h, pool: p}
+	rgbaPoolsSnap.Store(&next)
+	return p
+}
 
 func getRGBABuf(w, h int) *image.RGBA {
-	key := rgbaPoolKey{w: w, h: h}
-	if v, ok := rgbaPools.Load(key); ok {
-		if buf, ok := v.(*sync.Pool).Get().(*image.RGBA); ok {
+	if p := lookupRGBAPool(w, h); p != nil {
+		if buf, ok := p.Get().(*image.RGBA); ok {
 			return buf
 		}
 	}
@@ -90,12 +130,7 @@ func putRGBABuf(buf *image.RGBA) {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	key := rgbaPoolKey{w: w, h: h}
-	v, ok := rgbaPools.Load(key)
-	if !ok {
-		v, _ = rgbaPools.LoadOrStore(key, &sync.Pool{})
-	}
-	v.(*sync.Pool).Put(buf)
+	getOrCreateRGBAPool(w, h).Put(buf)
 }
 
 func drainRGBABufs(ch chan *image.RGBA) {
@@ -139,7 +174,7 @@ func loadDemuxedClip(path string) (*clip, error) {
 	modUnix := info.ModTime().UnixNano()
 
 	demuxCache.mu.Lock()
-	for i := range demuxCache.entries {
+	for i := len(demuxCache.entries) - 1; i >= 0; i-- {
 		e := demuxCache.entries[i]
 		if e.path == path && e.size == size && e.modUnix == modUnix {
 			if i < len(demuxCache.entries)-1 {
