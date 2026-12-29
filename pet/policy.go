@@ -1,11 +1,12 @@
 package pet
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"math/rand/v2"
 	"time"
+
+	"github.com/segmentio/encoding/json"
 )
 
 // Rule is one clip and when it plays, as Big Blue Fish's animations.json describes it.
@@ -189,23 +190,39 @@ func compileRule(r *Rule) compiledRule {
 		cr.flags |= ruleHasMorning
 		cr.morningWeight = *r.MorningWeight
 	}
+	festUnknownNoMeal := false
 	if r.Festival != "" {
-		cr.flags |= ruleHasFestival
-		if r.FestivalMode == "Triangle" {
-			cr.flags |= ruleFestTriangle
-		}
+		var festKind uint8
 		switch r.Festival {
 		case "Christmas":
-			cr.festKind = festChristmas
+			festKind = festChristmas
 		case "Halloween":
-			cr.festKind = festHalloween
+			festKind = festHalloween
 		case "ValentineOrMay20":
-			cr.festKind = festValentineOrMay20
+			festKind = festValentineOrMay20
 		default:
-			cr.festKind = festUnknown
+			festKind = festUnknown
+		}
+		if festKind == festUnknown {
+			if r.FestivalMode == "Triangle" {
+				// For non-negative RadiusDays, max(0, 1 - +Inf/RadiusDays) is always 0.
+				if r.RadiusDays < 0 {
+					cr.flags |= ruleHasFestival | ruleFestTriangle
+					cr.festKind = festUnknown
+				}
+			} else {
+				// +Inf <= RadiusDays is always false, disabling FestivalWeight and Meal.
+				festUnknownNoMeal = true
+			}
+		} else {
+			cr.flags |= ruleHasFestival
+			cr.festKind = festKind
+			if r.FestivalMode == "Triangle" {
+				cr.flags |= ruleFestTriangle
+			}
 		}
 	}
-	if r.Meal != "" {
+	if !festUnknownNoMeal && r.Meal != "" {
 		switch r.Meal {
 		case "Breakfast":
 			cr.flags |= ruleHasMeal
@@ -244,6 +261,9 @@ type poolBuilder struct {
 func (b *poolBuilder) add(idx int, r *Rule) {
 	cr := compileRule(r)
 	if cr.flags == 0 {
+		if cr.weight <= 0 {
+			return
+		}
 		b.entries = append(b.entries, poolEntry{weight: cr.weight, idx: int32(idx), dynIdx: -1})
 		return
 	}
@@ -280,7 +300,6 @@ func NewPolicy(data []byte) (*Policy, error) {
 	p := &Policy{
 		Rules:    rules,
 		byID:     make(map[string]Rule, len(rules)),
-		byPool:   make(map[string][]int, 8),
 		indexed:  true,
 		compiled: true,
 	}
@@ -297,7 +316,6 @@ func NewPolicy(data []byte) (*Policy, error) {
 			return nil, err
 		}
 		p.byID[r.ID] = *r
-		p.byPool[r.Pool] = append(p.byPool[r.Pool], i)
 		if r.sheet() {
 			p.hasSheet = true
 		} else {
@@ -414,15 +432,15 @@ type evalContext struct {
 	festDist    [4]float64
 }
 
-func mealMaskOf(minuteOfDay float64) uint8 {
+func mealMaskOfSec(secOfDay int) uint8 {
 	var m uint8
-	if nearHourMinutes(minuteOfDay, breakfastHour) {
+	if secOfDay >= (breakfastHour-1)*3600 && secOfDay <= (breakfastHour+1)*3600 {
 		m |= mealBreakfast
 	}
-	if nearHourMinutes(minuteOfDay, lunchHour) {
+	if secOfDay >= (lunchHour-1)*3600 && secOfDay <= (lunchHour+1)*3600 {
 		m |= mealLunch
 	}
-	if nearHourMinutes(minuteOfDay, dinnerHour) {
+	if secOfDay >= (dinnerHour-1)*3600 && secOfDay <= (dinnerHour+1)*3600 {
 		m |= mealDinner
 	}
 	return m
@@ -431,16 +449,16 @@ func mealMaskOf(minuteOfDay float64) uint8 {
 func newEvalContext(c Context) evalContext {
 	t := c.Now
 	y, m, d := t.Date()
-	hour, min, sec := t.Clock()
-	mod := float64(hour*60+min) + float64(sec)/60
+	hour, minVal, sec := t.Clock()
+	secOfDay := hour*3600 + minVal*60 + sec
 	return evalContext{
 		year:        y,
 		hour:        hour,
-		min:         min,
+		min:         minVal,
 		season:      seasonOf(m),
 		seasonID:    seasonIDOf(m),
-		mealMask:    mealMaskOf(mod),
-		minuteOfDay: mod,
+		mealMask:    mealMaskOfSec(secOfDay),
+		minuteOfDay: float64(secOfDay) / 60,
 		todayDays:   daysFromCivil(y, int(m), d),
 		coding:      c.Coding,
 		working:     c.Working,
@@ -462,33 +480,27 @@ func newPoolEvalContext(c Context, flags uint16) evalContext {
 		if flags&(ruleHasMove|ruleHasMeal) == 0 {
 			ec.hour = t.Hour()
 		} else {
-			hour, min, sec := t.Clock()
+			hour, minVal, sec := t.Clock()
 			ec.hour = hour
-			ec.min = min
+			ec.min = minVal
 			if flags&ruleHasMeal != 0 {
-				ec.mealMask = mealMaskOf(float64(hour*60+min) + float64(sec)/60)
+				ec.mealMask = mealMaskOfSec(hour*3600 + minVal*60 + sec)
 			}
 		}
 	}
 	return ec
 }
 
-// nearHourMinutes reports whether minuteOfDay is within an hour of hour o'clock, across midnight too.
-func nearHourMinutes(minuteOfDay float64, hour int) bool {
-	minutes := math.Abs(minuteOfDay - float64(hour*60))
-	return min(minutes, 1440-minutes) <= 60
-}
-
-func atMealAt(meal string, minuteOfDay float64) bool {
+func atMealSec(meal string, secOfDay int) bool {
 	switch meal {
 	case "Breakfast":
-		return nearHourMinutes(minuteOfDay, breakfastHour)
+		return secOfDay >= (breakfastHour-1)*3600 && secOfDay <= (breakfastHour+1)*3600
 	case "Lunch":
-		return nearHourMinutes(minuteOfDay, lunchHour)
+		return secOfDay >= (lunchHour-1)*3600 && secOfDay <= (lunchHour+1)*3600
 	case "Dinner":
-		return nearHourMinutes(minuteOfDay, dinnerHour)
+		return secOfDay >= (dinnerHour-1)*3600 && secOfDay <= (dinnerHour+1)*3600
 	case "Any":
-		return nearHourMinutes(minuteOfDay, breakfastHour) || nearHourMinutes(minuteOfDay, lunchHour) || nearHourMinutes(minuteOfDay, dinnerHour)
+		return mealMaskOfSec(secOfDay) != 0
 	}
 	return false
 }
@@ -580,7 +592,7 @@ func (p *Policy) Weight(r Rule, c Context) float64 {
 		if !hasClock {
 			hour, minVal, sec = c.Now.Clock()
 		}
-		if atMealAt(r.Meal, float64(hour*60+minVal)+float64(sec)/60) {
+		if atMealSec(r.Meal, hour*3600+minVal*60+sec) {
 			w += r.MealBoost
 		}
 	}
@@ -670,7 +682,7 @@ func weightRule(r *Rule, ec *evalContext) float64 {
 			}
 		}
 	}
-	if mealEligible && r.Meal != "" && atMealAt(r.Meal, ec.minuteOfDay) {
+	if mealEligible && r.Meal != "" && atMealSec(r.Meal, int(math.Round(ec.minuteOfDay*60))) {
 		w += r.MealBoost
 	}
 	if r.WorkKind == "Working" && ec.working || r.WorkKind == "Coding" && ec.coding {
@@ -714,55 +726,47 @@ func (p *Policy) Choose(pool string, c Context, rnd *rand.Rand) (r Rule, ok bool
 				return Rule{}, false
 			}
 			point := rnd.Float64() * cp.staticSum
-			lastIdx := int32(-1)
 			for i := range entries {
-				w := entries[i].weight
-				if w <= 0 {
-					continue
-				}
-				lastIdx = entries[i].idx
-				if point -= w; point < 0 {
-					return p.Rules[lastIdx], true
+				if point -= entries[i].weight; point < 0 {
+					return p.Rules[entries[i].idx], true
 				}
 			}
-			if lastIdx < 0 {
-				return Rule{}, false
-			}
-			return p.Rules[lastIdx], true
+			return p.Rules[entries[len(entries)-1].idx], true
 		}
 		ec := newPoolEvalContext(c, cp.poolFlags)
 		dyn := cp.dyn
-		var stack [128]float64
-		var ws []float64
-		if len(entries) <= len(stack) {
-			ws = stack[:len(entries)]
-		} else {
-			ws = make([]float64, len(entries))
+		type activeWeight struct {
+			w   float64
+			idx int32
+		}
+		var stack [128]activeWeight
+		active := stack[:0]
+		if len(entries) > len(stack) {
+			active = make([]activeWeight, 0, len(entries))
 		}
 		sum := 0.0
-		lastIdx := int32(-1)
 		for i := range entries {
 			e := entries[i]
 			w := e.weight
 			if e.dynIdx >= 0 {
 				w = weightCompiled(&dyn[e.dynIdx], &ec)
+				if w <= 0 {
+					continue
+				}
 			}
-			ws[i] = w
-			if w > 0 {
-				sum += w
-				lastIdx = e.idx
-			}
+			sum += w
+			active = append(active, activeWeight{w: w, idx: e.idx})
 		}
-		if lastIdx < 0 {
+		if len(active) == 0 {
 			return Rule{}, false
 		}
 		point := rnd.Float64() * sum
-		for i, w := range ws {
-			if point -= w; point < 0 {
-				return p.Rules[entries[i].idx], true
+		for i := range active {
+			if point -= active[i].w; point < 0 {
+				return p.Rules[active[i].idx], true
 			}
 		}
-		return p.Rules[lastIdx], true
+		return p.Rules[active[len(active)-1].idx], true
 	}
 
 	type entry struct {

@@ -1,7 +1,6 @@
 package pet
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/segmentio/encoding/json"
 )
 
 // Pack is one pet: its manifest (pet.json) and its clip rules (animations.json, in Big Blue Fish's format).
@@ -106,9 +106,19 @@ func sheets(fsys fs.FS, dir string, policy *Policy) (fs.FS, error) {
 	if err != nil {
 		return nil, err
 	}
+	var seen map[string]struct{}
+	if len(policy.Rules) > 1 {
+		seen = make(map[string]struct{}, len(policy.Rules))
+	}
 	for _, r := range policy.Rules {
 		if !r.sheet() {
 			return nil, fmt.Errorf("animations.json: %q is a video, which needs a base to play from", r.ID)
+		}
+		if seen != nil {
+			if _, ok := seen[r.File]; ok {
+				continue
+			}
+			seen[r.File] = struct{}{}
 		}
 		if _, err := fs.Stat(art, r.File); err != nil {
 			return nil, err

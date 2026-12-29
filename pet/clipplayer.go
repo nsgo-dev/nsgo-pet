@@ -51,6 +51,7 @@ type clipPlayer struct {
 	lastProgress    time.Duration
 	stopTimer       func() bool
 	onTick          func()
+	tickFn          func()
 
 	// inbox hands decoded frames from the decoder goroutine to the UI scope
 	// without allocating a closure per frame.
@@ -97,6 +98,96 @@ func putRGBABuf(buf *image.RGBA) {
 	v.(*sync.Pool).Put(buf)
 }
 
+func drainRGBABufs(ch chan *image.RGBA) {
+	if ch == nil {
+		return
+	}
+	for {
+		select {
+		case buf := <-ch:
+			putRGBABuf(buf)
+		default:
+			return
+		}
+	}
+}
+
+const (
+	maxCachedClips = 16
+	maxCachedBytes = 8 << 20
+)
+
+type cachedClipEntry struct {
+	path    string
+	size    int64
+	modUnix int64
+	clip    *clip
+}
+
+var demuxCache struct {
+	mu      sync.Mutex
+	entries []cachedClipEntry
+	bytes   int64
+}
+
+func loadDemuxedClip(path string) (*clip, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	size := info.Size()
+	modUnix := info.ModTime().UnixNano()
+
+	demuxCache.mu.Lock()
+	for i := range demuxCache.entries {
+		e := demuxCache.entries[i]
+		if e.path == path && e.size == size && e.modUnix == modUnix {
+			if i < len(demuxCache.entries)-1 {
+				copy(demuxCache.entries[i:], demuxCache.entries[i+1:])
+				demuxCache.entries[len(demuxCache.entries)-1] = e
+			}
+			demuxCache.mu.Unlock()
+			return e.clip, nil
+		}
+	}
+	demuxCache.mu.Unlock()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	c, err := demuxClip(data)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) <= maxCachedBytes {
+		demuxCache.mu.Lock()
+		for i := range demuxCache.entries {
+			if demuxCache.entries[i].path == path {
+				demuxCache.bytes -= demuxCache.entries[i].size
+				copy(demuxCache.entries[i:], demuxCache.entries[i+1:])
+				demuxCache.entries = demuxCache.entries[:len(demuxCache.entries)-1]
+				break
+			}
+		}
+		for len(demuxCache.entries) > 0 && (len(demuxCache.entries) >= maxCachedClips || demuxCache.bytes+int64(len(data)) > maxCachedBytes) {
+			demuxCache.bytes -= demuxCache.entries[0].size
+			copy(demuxCache.entries, demuxCache.entries[1:])
+			demuxCache.entries[len(demuxCache.entries)-1] = cachedClipEntry{}
+			demuxCache.entries = demuxCache.entries[:len(demuxCache.entries)-1]
+		}
+		demuxCache.entries = append(demuxCache.entries, cachedClipEntry{
+			path:    path,
+			size:    int64(len(data)),
+			modUnix: modUnix,
+			clip:    c,
+		})
+		demuxCache.bytes += int64(len(data))
+		demuxCache.mu.Unlock()
+	}
+	return c, nil
+}
+
 // readyFrame is a decoded frame and when it shows.
 type readyFrame struct {
 	at  time.Duration
@@ -128,6 +219,7 @@ type clipView struct {
 func (v clipView) Render(cx *core.Scope) core.Node {
 	pl := &clipPlayer{cx: cx, version: core.NewSignal(cx, uint64(0)), onLoad: v.onLoad, onProgress: v.onProgress, onEnd: v.onEnd, onError: v.onError}
 	pl.drainInboxFn = pl.drainInbox
+	pl.tickFn = pl.tick
 	*v.player = pl
 	cx.Effect(func() { pl.open(v.src()) })
 	cx.Effect(func() { pl.setPaused(v.paused()) })
@@ -174,6 +266,7 @@ func (pl *clipPlayer) restart() { pl.open(pl.source) }
 
 // stop stops the decoder and the clock; the frame on screen stays.
 func (pl *clipPlayer) stop() {
+	pl.load++
 	if pl.cancel != nil {
 		pl.cancel()
 		pl.cancel = nil
@@ -196,6 +289,8 @@ func (pl *clipPlayer) stop() {
 	}
 	pl.inboxLen = 0
 	pl.inboxMu.Unlock()
+	drainRGBABufs(pl.free)
+	pl.free = nil
 }
 
 func (pl *clipPlayer) setPaused(paused bool) {
@@ -218,7 +313,10 @@ func (pl *clipPlayer) run() {
 	pl.playing = true
 	pl.start = pl.cx.Now().Add(-pl.position)
 	// run may be called from the effect that follows paused: the first tick, which may call the slot's handlers and arms the timer, runs under the player's own scope instead, which keeps the timer when that effect runs again.
-	pl.cx.Post(pl.tick)
+	if pl.tickFn == nil {
+		pl.tickFn = pl.tick
+	}
+	pl.cx.Post(pl.tickFn)
 }
 
 // hold stops the clock at the position it reached.
@@ -244,6 +342,7 @@ func (pl *clipPlayer) now() time.Duration {
 
 // decode runs on a goroutine of its own: it reads and demuxes the clip (unless cached from an earlier load of the same source), then decodes its frames in order into the free buffers and posts each to the graph, until the clip ends or ctx is cancelled.
 func (pl *clipPlayer) decode(ctx context.Context, load int, free chan *image.RGBA, source, path string, cached *clip) {
+	defer drainRGBABufs(free)
 	fail := func(err error) {
 		pl.cx.Post(func() {
 			if load == pl.load {
@@ -254,12 +353,8 @@ func (pl *clipPlayer) decode(ctx context.Context, load int, free chan *image.RGB
 	c := cached
 	fresh := false
 	if c == nil {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			fail(err)
-			return
-		}
-		c, err = demuxClip(data)
+		var err error
+		c, err = loadDemuxedClip(path)
 		if err != nil {
 			fail(err)
 			return
@@ -272,12 +367,12 @@ func (pl *clipPlayer) decode(ctx context.Context, load int, free chan *image.RGB
 		return
 	}
 	defer color.close()
-	alpha, err := newVP9Decoder()
-	if err != nil {
-		fail(err)
-		return
-	}
-	defer alpha.close()
+	var alpha *vp9Decoder
+	defer func() {
+		if alpha != nil {
+			alpha.close()
+		}
+	}()
 	for range clipBuffers {
 		free <- getRGBABuf(c.width, c.height)
 	}
@@ -296,6 +391,14 @@ func (pl *clipPlayer) decode(ctx context.Context, load int, free chan *image.RGB
 		}
 		var a *yuvPlanes
 		if f.alpha != nil {
+			if alpha == nil {
+				alpha, err = newVP9Decoder()
+				if err != nil {
+					putRGBABuf(buf)
+					fail(err)
+					return
+				}
+			}
 			ap, aok, err := alpha.decode(f.alpha)
 			if err != nil {
 				putRGBABuf(buf)
@@ -311,6 +414,10 @@ func (pl *clipPlayer) decode(ctx context.Context, load int, free chan *image.RGB
 			continue
 		}
 		p.toRGBA(buf, a)
+		if ctx.Err() != nil {
+			putRGBABuf(buf)
+			return
+		}
 		if fresh {
 			cacheClip := c
 			fresh = false

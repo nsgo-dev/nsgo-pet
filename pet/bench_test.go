@@ -416,3 +416,55 @@ func BenchmarkRGBABufPool(b *testing.B) {
 		putRGBABuf(buf)
 	}
 }
+
+func BenchmarkNewPolicy(b *testing.B) {
+	data, err := os.ReadFile(filepath.Join(appPets, "bigbluefish", "animations.json"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.SetBytes(int64(len(data)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		pol, err := NewPolicy(data)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(pol.Rules) == 0 {
+			b.Fatal("empty policy")
+		}
+	}
+}
+
+func BenchmarkLoadPacks(b *testing.B) {
+	fsys := os.DirFS(appPets)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		packs, err := Load(fsys, "asset:pets")
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(packs) == 0 {
+			b.Fatal("no packs")
+		}
+	}
+}
+
+func BenchmarkLoadDemuxedClipCached(b *testing.B) {
+	path := filepath.Join(appPets, "bigbluefish", "webm", "待机呼吸休闲.webm")
+	if _, err := loadDemuxedClip(path); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		c, err := loadDemuxedClip(path)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(c.frames) == 0 {
+			b.Fatal("empty clip")
+		}
+	}
+}
