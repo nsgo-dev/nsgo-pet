@@ -6,6 +6,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -36,15 +37,54 @@ func (r Rule) checkSheet() error {
 	return nil
 }
 
-var fallbackArtCaches sync.Map // *Pack -> *sheetCache
+type fallbackCacheEntry struct {
+	pack  *Pack
+	cache *sheetCache
+}
+
+var (
+	fallbackArtSnap atomic.Pointer[[]fallbackCacheEntry]
+	fallbackArtMu   sync.Mutex
+)
 
 func fallbackSheetCache(p *Pack) *sheetCache {
-	if v, ok := fallbackArtCaches.Load(p); ok {
-		return v.(*sheetCache)
+	if s := fallbackArtSnap.Load(); s != nil {
+		for _, e := range *s {
+			if e.pack == p {
+				return e.cache
+			}
+		}
+	}
+	fallbackArtMu.Lock()
+	defer fallbackArtMu.Unlock()
+	var old []fallbackCacheEntry
+	if s := fallbackArtSnap.Load(); s != nil {
+		old = *s
+		for _, e := range old {
+			if e.pack == p {
+				return e.cache
+			}
+		}
 	}
 	c := &sheetCache{}
-	v, _ := fallbackArtCaches.LoadOrStore(p, c)
-	return v.(*sheetCache)
+	next := make([]fallbackCacheEntry, len(old)+1)
+	copy(next, old)
+	next[len(old)] = fallbackCacheEntry{pack: p, cache: c}
+	fallbackArtSnap.Store(&next)
+	return c
+}
+
+func (s *sheetSnap) lookup(name string) ([]byte, bool) {
+	if s.byName != nil {
+		d, ok := s.byName[name]
+		return d, ok
+	}
+	for _, e := range s.entries {
+		if e.name == name {
+			return e.data, true
+		}
+	}
+	return nil, false
 }
 
 // image is the sheet at src, a path as clipSource gives it.
@@ -57,8 +97,8 @@ func (p *Pack) image(src string) core.ImageSource {
 		cache = fallbackSheetCache(p)
 	}
 	name := strings.TrimPrefix(src, "/sheets/")
-	if m := cache.snap.Load(); m != nil {
-		if data, ok := (*m)[name]; ok {
+	if snap := cache.snap.Load(); snap != nil {
+		if data, ok := snap.lookup(name); ok {
 			return core.ImageSource{Data: data}
 		}
 	}
@@ -70,24 +110,27 @@ func (p *Pack) image(src string) core.ImageSource {
 	cache.mu.Lock()
 	old := cache.snap.Load()
 	if old != nil {
-		if existing, exists := (*old)[name]; exists {
+		if existing, exists := old.lookup(name); exists {
 			cache.mu.Unlock()
 			return core.ImageSource{Data: existing}
 		}
 	}
-	next := make(map[string][]byte, func() int {
-		if old != nil {
-			return len(*old) + 1
-		}
-		return 1
-	}())
+	var oldEntries []sheetEntry
 	if old != nil {
-		for k, v := range *old {
-			next[k] = v
-		}
+		oldEntries = old.entries
 	}
-	next[name] = data
-	cache.snap.Store(&next)
+	nextEntries := make([]sheetEntry, len(oldEntries)+1)
+	copy(nextEntries, oldEntries)
+	nextEntries[len(oldEntries)] = sheetEntry{name: name, data: data}
+	next := &sheetSnap{entries: nextEntries}
+	if len(nextEntries) > 16 {
+		m := make(map[string][]byte, len(nextEntries))
+		for _, e := range nextEntries {
+			m[e.name] = e.data
+		}
+		next.byName = m
+	}
+	cache.snap.Store(next)
 	cache.mu.Unlock()
 	return core.ImageSource{Data: data}
 }

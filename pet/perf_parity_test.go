@@ -334,9 +334,13 @@ func TestDaysFromCivilAndFestivalDistanceParity(t *testing.T) {
 		}
 		for _, fest := range []string{"Christmas", "Halloween", "ValentineOrMay20", "MidAutumn"} {
 			got := festivalDistanceDays(gotDays, y, fest)
+			gotFast := festivalDistanceByDate(y, m, d, fest)
 			want := refDist(cur, fest)
 			if got != want && !(math.IsInf(got, 1) && math.IsInf(want, 1)) {
 				t.Fatalf("%s %s: got %v, want %v", cur.Format(time.DateOnly), fest, got, want)
+			}
+			if gotFast != want && !(math.IsInf(gotFast, 1) && math.IsInf(want, 1)) {
+				t.Fatalf("%s %s: festivalDistanceByDate=%v, want %v", cur.Format(time.DateOnly), fest, gotFast, want)
 			}
 		}
 		cur = cur.AddDate(0, 0, 1)
@@ -799,8 +803,11 @@ func TestPolicyUnknownFestivalStaticFolding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pol.eventPool.entries) != 2 {
-		t.Fatalf("eventPool entries = %d, want 2 (tri-zero folded out)", len(pol.eventPool.entries))
+	if len(pol.eventPool.baseWeights) != 2 {
+		t.Fatalf("eventPool baseWeights = %d, want 2 (tri-zero folded out)", len(pol.eventPool.baseWeights))
+	}
+	if len(pol.eventPool.mealDyn) != 1 || len(pol.eventPool.dyn) != 0 {
+		t.Fatalf("eventPool mealDyn=%d dyn=%d, want 1/0", len(pol.eventPool.mealDyn), len(pol.eventPool.dyn))
 	}
 	ref := &Policy{Rules: pol.Rules, byID: pol.byID}
 	ctx := Context{Now: time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)}
@@ -811,6 +818,61 @@ func TestPolicyUnknownFestivalStaticFolding(t *testing.T) {
 		w, wok := ref.Choose("Event", ctx, r2)
 		if gok != wok || g.ID != w.ID {
 			t.Fatalf("Choose = (%q,%v), want (%q,%v)", g.ID, gok, w.ID, wok)
+		}
+	}
+}
+
+func TestPolicyCompiledNightOnlyAndOverflowParity(t *testing.T) {
+	var b bytes.Buffer
+	b.WriteString(`[`)
+	for i := range 140 {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		switch i % 4 {
+		case 0:
+			fmt.Fprintf(&b, `{"Id":"r%d","File":"a.webm","Pool":"Event","Weight":%d}`, i, 10+i)
+		case 1:
+			fmt.Fprintf(&b, `{"Id":"r%d","File":"a.webm","Pool":"Event","Weight":%d,"Meal":"Lunch","MealBoost":50}`, i, 10+i)
+		case 2:
+			fmt.Fprintf(&b, `{"Id":"r%d","File":"a.webm","Pool":"Event","Weight":%d,"WorkKind":"Coding","WorkWeight":200}`, i, 10+i)
+		case 3:
+			fmt.Fprintf(&b, `{"Id":"r%d","File":"a.webm","Pool":"Event","Weight":%d,"NightOnly":true}`, i, 10+i)
+		}
+	}
+	b.WriteString(`,{"Id":"idle-day","File":"a.webm","Pool":"Idle","Weight":100},{"Id":"idle-night","File":"a.webm","Pool":"Idle","Weight":40,"NightOnly":true}]`)
+	pol, err := NewPolicy(b.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := &Policy{Rules: pol.Rules, byID: pol.byID}
+	contexts := []Context{
+		{Now: time.Date(2026, 6, 15, 12, 30, 0, 0, time.UTC), Coding: true},
+		{Now: time.Date(2026, 6, 15, 23, 30, 0, 0, time.UTC)},
+	}
+	for _, ctx := range contexts {
+		for _, pool := range []string{"Event", "Idle"} {
+			r1 := rand.New(rand.NewPCG(31, 42))
+			r2 := rand.New(rand.NewPCG(31, 42))
+			for step := range 25 {
+				g, gok := pol.Choose(pool, ctx, r1)
+				w, wok := ref.Choose(pool, ctx, r2)
+				if gok != wok || g.ID != w.ID {
+					t.Fatalf("pool=%s step=%d ctx=%v: got (%q,%v), want (%q,%v)", pool, step, ctx.Now, g.ID, gok, w.ID, wok)
+				}
+			}
+		}
+	}
+}
+
+func TestUniformAlphaWordAllBytes(t *testing.T) {
+	for a := range 256 {
+		var buf [8]byte
+		binary.LittleEndian.PutUint64(buf[:], uniformAlphaWord[a])
+		for i, v := range buf {
+			if int(v) != a {
+				t.Fatalf("uniformAlphaWord[%d] byte %d = %d", a, i, v)
+			}
 		}
 	}
 }

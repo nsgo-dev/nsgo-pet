@@ -1,6 +1,7 @@
 package pet
 
 import (
+	"bytes"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -65,8 +66,7 @@ const (
 )
 
 const (
-	workNone uint8 = iota
-	workWorking
+	workWorking uint8 = 1 << iota
 	workCoding
 )
 
@@ -94,12 +94,26 @@ const (
 	needDateMask  = ruleSeasonOnly | ruleHasSummer | ruleHasWinter | ruleHasFestival
 )
 
-// poolEntry is a compact 16-byte slot scanned for every rule in a pool.
-// Static rules (dynIdx < 0) need no extra cache lines beyond this entry.
-type poolEntry struct {
+// nightRule is a rule whose only dynamic condition is NightOnly.
+type nightRule struct {
 	weight float64
-	idx    int32
-	dynIdx int32
+	slot   int32
+}
+
+// mealRule is a rule whose only dynamic condition is Meal.
+type mealRule struct {
+	activeW  float64
+	delta    float64
+	slot     int32
+	mealMask uint8
+}
+
+// workRule is a rule whose only dynamic condition is WorkKind.
+type workRule struct {
+	activeW  float64
+	delta    float64
+	slot     int32
+	workMask uint8
 }
 
 // compiledRule stores the pre-parsed dynamic conditions of a single Rule
@@ -113,19 +127,24 @@ type compiledRule struct {
 	radiusDays     float64
 	festivalWeight float64
 	workWeight     float64
+	slot           int32
 	hourParity     int16
 	flags          uint16
 	seasonOnly     uint8
 	festKind       uint8
 	mealMask       uint8
-	workKind       uint8
+	workMask       uint8
 }
 
 type compiledPool struct {
-	entries   []poolEntry
-	dyn       []compiledRule
-	poolFlags uint16
-	staticSum float64
+	baseWeights []float64
+	ruleIdx     []int32
+	nightDyn    []nightRule
+	mealDyn     []mealRule
+	workDyn     []workRule
+	dyn         []compiledRule
+	staticSum   float64
+	poolFlags   uint16
 }
 
 // Policy chooses a pet's clips by pool and weight, a port of Big Blue Fish's CompanionAnimationPolicy.
@@ -136,7 +155,7 @@ type Policy struct {
 	idlePool   compiledPool
 	eventPool  compiledPool
 	clickPool  compiledPool
-	otherPools map[string]compiledPool
+	otherPools map[string]*compiledPool
 	indexed    bool
 	compiled   bool
 	hasSheet   bool
@@ -241,10 +260,10 @@ func compileRule(r *Rule) compiledRule {
 	switch r.WorkKind {
 	case "Working":
 		cr.flags |= ruleHasWork
-		cr.workKind = workWorking
+		cr.workMask = workWorking
 	case "Coding":
 		cr.flags |= ruleHasWork
-		cr.workKind = workCoding
+		cr.workMask = workCoding
 	}
 	if cr.flags == 0 && cr.weight < 0 {
 		cr.weight = 0
@@ -253,9 +272,19 @@ func compileRule(r *Rule) compiledRule {
 }
 
 type poolBuilder struct {
-	entries []poolEntry
-	dyn     []compiledRule
-	flags   uint16
+	baseWeights []float64
+	ruleIdx     []int32
+	nightDyn    []nightRule
+	mealDyn     []mealRule
+	workDyn     []workRule
+	dyn         []compiledRule
+	staticSum   float64
+	flags       uint16
+}
+
+func (b *poolBuilder) initBuf(w []float64, idx []int32) {
+	b.baseWeights = w
+	b.ruleIdx = idx
 }
 
 func (b *poolBuilder) add(idx int, r *Rule) {
@@ -264,36 +293,94 @@ func (b *poolBuilder) add(idx int, r *Rule) {
 		if cr.weight <= 0 {
 			return
 		}
-		b.entries = append(b.entries, poolEntry{weight: cr.weight, idx: int32(idx), dynIdx: -1})
+		b.baseWeights = append(b.baseWeights, cr.weight)
+		b.ruleIdx = append(b.ruleIdx, int32(idx))
+		b.staticSum += cr.weight
 		return
 	}
+	if cr.flags == ruleNightOnly {
+		if cr.weight <= 0 {
+			return
+		}
+		slot := int32(len(b.baseWeights))
+		b.baseWeights = append(b.baseWeights, 0)
+		b.ruleIdx = append(b.ruleIdx, int32(idx))
+		b.flags |= ruleNightOnly
+		b.nightDyn = append(b.nightDyn, nightRule{
+			weight: cr.weight,
+			slot:   slot,
+		})
+		return
+	}
+	if cr.flags == ruleHasMeal {
+		baseW := max(0, cr.weight)
+		activeW := max(0, cr.weight+cr.mealBoost)
+		if baseW == 0 && activeW == 0 {
+			return
+		}
+		slot := int32(len(b.baseWeights))
+		b.baseWeights = append(b.baseWeights, baseW)
+		b.ruleIdx = append(b.ruleIdx, int32(idx))
+		b.staticSum += baseW
+		if activeW != baseW {
+			b.flags |= ruleHasMeal
+			b.mealDyn = append(b.mealDyn, mealRule{
+				activeW:  activeW,
+				delta:    activeW - baseW,
+				slot:     slot,
+				mealMask: cr.mealMask,
+			})
+		}
+		return
+	}
+	if cr.flags == ruleHasWork {
+		baseW := max(0, cr.weight)
+		activeW := max(0, cr.workWeight)
+		if baseW == 0 && activeW == 0 {
+			return
+		}
+		slot := int32(len(b.baseWeights))
+		b.baseWeights = append(b.baseWeights, baseW)
+		b.ruleIdx = append(b.ruleIdx, int32(idx))
+		b.staticSum += baseW
+		if activeW != baseW {
+			b.flags |= ruleHasWork
+			b.workDyn = append(b.workDyn, workRule{
+				activeW:  activeW,
+				delta:    activeW - baseW,
+				slot:     slot,
+				workMask: cr.workMask,
+			})
+		}
+		return
+	}
+	slot := int32(len(b.baseWeights))
+	b.baseWeights = append(b.baseWeights, 0)
+	b.ruleIdx = append(b.ruleIdx, int32(idx))
+	cr.slot = slot
 	b.flags |= cr.flags
-	dynIdx := int32(len(b.dyn))
 	b.dyn = append(b.dyn, cr)
-	b.entries = append(b.entries, poolEntry{weight: cr.weight, idx: int32(idx), dynIdx: dynIdx})
 }
 
 func (b *poolBuilder) build() compiledPool {
-	cp := compiledPool{
-		entries:   b.entries,
-		dyn:       b.dyn,
-		poolFlags: b.flags,
+	return compiledPool{
+		baseWeights: b.baseWeights,
+		ruleIdx:     b.ruleIdx,
+		nightDyn:    b.nightDyn,
+		mealDyn:     b.mealDyn,
+		workDyn:     b.workDyn,
+		dyn:         b.dyn,
+		staticSum:   b.staticSum,
+		poolFlags:   b.flags,
 	}
-	if b.flags == 0 {
-		sum := 0.0
-		for i := range b.entries {
-			if b.entries[i].weight > 0 {
-				sum += b.entries[i].weight
-			}
-		}
-		cp.staticSum = sum
-	}
-	return cp
 }
 
 // NewPolicy reads a pet's animations.json.
 func NewPolicy(data []byte) (*Policy, error) {
 	var rules []Rule
+	if n := bytes.Count(data, []byte{'{'}); n > 0 {
+		rules = make([]Rule, 0, min(n, max(len(data)/16, 1)))
+	}
 	if err := json.Unmarshal(data, &rules); err != nil {
 		return nil, fmt.Errorf("animations.json: %w", err)
 	}
@@ -303,10 +390,37 @@ func NewPolicy(data []byte) (*Policy, error) {
 		indexed:  true,
 		compiled: true,
 	}
+	var nIdle, nEvent, nClick int
+	for i := range rules {
+		switch rules[i].Pool {
+		case "Idle":
+			nIdle++
+		case "Event":
+			nEvent++
+		case "Click":
+			nClick++
+		}
+	}
 	var (
 		idleB, eventB, clickB poolBuilder
 		otherB                map[string]*poolBuilder
 	)
+	if total := nIdle + nEvent + nClick; total > 0 {
+		allW := make([]float64, total)
+		allIdx := make([]int32, total)
+		off := 0
+		if nIdle > 0 {
+			idleB.initBuf(allW[off:off:off+nIdle], allIdx[off:off:off+nIdle])
+			off += nIdle
+		}
+		if nEvent > 0 {
+			eventB.initBuf(allW[off:off:off+nEvent], allIdx[off:off:off+nEvent])
+			off += nEvent
+		}
+		if nClick > 0 {
+			clickB.initBuf(allW[off:off:off+nClick], allIdx[off:off:off+nClick])
+		}
+	}
 	for i := range rules {
 		r := &rules[i]
 		if _, dup := p.byID[r.ID]; dup {
@@ -347,9 +461,10 @@ func NewPolicy(data []byte) (*Policy, error) {
 	p.eventPool = eventB.build()
 	p.clickPool = clickB.build()
 	if len(otherB) > 0 {
-		p.otherPools = make(map[string]compiledPool, len(otherB))
+		p.otherPools = make(map[string]*compiledPool, len(otherB))
 		for k, b := range otherB {
-			p.otherPools[k] = b.build()
+			cp := b.build()
+			p.otherPools[k] = &cp
 		}
 	}
 	return p, nil
@@ -416,20 +531,92 @@ const (
 	dinnerHour    = 18
 )
 
+var monthStart = [13]int{0, 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334}
+
+func leapBit(y int) int {
+	if y%4 == 0 && (y%100 != 0 || y%400 == 0) {
+		return 1
+	}
+	return 0
+}
+
+func dayOfYear(m time.Month, d, leap int) int {
+	doy := monthStart[m] + d - 1
+	if m > time.February {
+		doy += leap
+	}
+	return doy
+}
+
+func festivalDistanceFast(doy, leap int, kind uint8) float64 {
+	switch kind {
+	case festChristmas:
+		t := 358 + leap
+		if doy >= t {
+			return float64(doy - t)
+		}
+		return float64(min(t-doy, doy+7))
+	case festHalloween:
+		t := 303 + leap
+		if doy >= t {
+			return float64(doy - t)
+		}
+		return float64(min(t-doy, doy+62))
+	case festValentineOrMay20:
+		var dFeb int
+		if doy <= 44 {
+			dFeb = 44 - doy
+		} else {
+			dFeb = min(doy-44, 365+leap-doy+44)
+		}
+		tMay := 139 + leap
+		dMay := doy - tMay
+		if dMay < 0 {
+			dMay = -dMay
+		}
+		return float64(min(dFeb, dMay))
+	default:
+		return math.Inf(1)
+	}
+}
+
+func festivalDistanceByDate(year int, month time.Month, day int, festival string) float64 {
+	var kind uint8
+	switch festival {
+	case "Christmas":
+		kind = festChristmas
+	case "Halloween":
+		kind = festHalloween
+	case "ValentineOrMay20":
+		kind = festValentineOrMay20
+	default:
+		return math.Inf(1)
+	}
+	leap := leapBit(year)
+	return festivalDistanceFast(dayOfYear(month, day, leap), leap, kind)
+}
+
 // evalContext holds the decomposed calendar and clock values of a Context so
 // Choose computes only the fields its pool needs, once across all rules.
 type evalContext struct {
 	year        int
 	hour, min   int
+	doy         int
+	leap        int
 	season      string
-	seasonID    uint8
-	mealMask    uint8
 	minuteOfDay float64
 	todayDays   int64
+	festDist    [4]float64
+	hourParity  int16
+	seasonID    uint8
+	mealMask    uint8
+	workMask    uint8
+	festMask    uint8
+	isDay       bool
+	isMorning   bool
+	moveBad     bool
 	coding      bool
 	working     bool
-	festMask    uint8
-	festDist    [4]float64
 }
 
 func mealMaskOfSec(secOfDay int) uint8 {
@@ -451,38 +638,81 @@ func newEvalContext(c Context) evalContext {
 	y, m, d := t.Date()
 	hour, minVal, sec := t.Clock()
 	secOfDay := hour*3600 + minVal*60 + sec
+	var wm uint8
+	if c.Working {
+		wm |= workWorking
+	}
+	if c.Coding {
+		wm |= workCoding
+	}
+	leap := leapBit(y)
 	return evalContext{
 		year:        y,
 		hour:        hour,
 		min:         minVal,
+		doy:         dayOfYear(m, d, leap),
+		leap:        leap,
 		season:      seasonOf(m),
 		seasonID:    seasonIDOf(m),
 		mealMask:    mealMaskOfSec(secOfDay),
+		workMask:    wm,
 		minuteOfDay: float64(secOfDay) / 60,
 		todayDays:   daysFromCivil(y, int(m), d),
+		hourParity:  int16(hour & 1),
+		isDay:       hour >= 8 && hour < 23,
+		isMorning:   hour >= 8 && hour < 11,
+		moveBad:     minVal < 5 || minVal >= 55,
 		coding:      c.Coding,
 		working:     c.Working,
 	}
 }
 
-func newPoolEvalContext(c Context, flags uint16) evalContext {
-	ec := evalContext{coding: c.Coding, working: c.Working}
+// poolEvalContext is a compact, pointer-free evaluation context for compiled
+// pools so Choose avoids allocating or zeroing string fields.
+type poolEvalContext struct {
+	festDist   [4]float64
+	doy        int16
+	hourParity int16
+	leap       int8
+	seasonID   uint8
+	mealMask   uint8
+	workMask   uint8
+	festMask   uint8
+	isDay      bool
+	isMorning  bool
+	moveBad    bool
+}
+
+func newPoolEvalContext(c Context, flags uint16) poolEvalContext {
+	var wm uint8
+	if c.Working {
+		wm |= workWorking
+	}
+	if c.Coding {
+		wm |= workCoding
+	}
+	ec := poolEvalContext{workMask: wm}
 	t := c.Now
 	if flags&needDateMask != 0 {
 		y, m, d := t.Date()
-		ec.year = y
 		ec.seasonID = seasonIDOf(m)
 		if flags&ruleHasFestival != 0 {
-			ec.todayDays = daysFromCivil(y, int(m), d)
+			leap := leapBit(y)
+			ec.leap = int8(leap)
+			ec.doy = int16(dayOfYear(m, d, leap))
 		}
 	}
 	if flags&needClockMask != 0 {
 		if flags&(ruleHasMove|ruleHasMeal) == 0 {
-			ec.hour = t.Hour()
+			hour := t.Hour()
+			ec.isDay = hour >= 8 && hour < 23
+			ec.isMorning = hour >= 8 && hour < 11
 		} else {
 			hour, minVal, sec := t.Clock()
-			ec.hour = hour
-			ec.min = minVal
+			ec.isDay = hour >= 8 && hour < 23
+			ec.isMorning = hour >= 8 && hour < 11
+			ec.moveBad = minVal < 5 || minVal >= 55
+			ec.hourParity = int16(hour & 1)
 			if flags&ruleHasMeal != 0 {
 				ec.mealMask = mealMaskOfSec(hour*3600 + minVal*60 + sec)
 			}
@@ -505,26 +735,16 @@ func atMealSec(meal string, secOfDay int) bool {
 	return false
 }
 
-func (ec *evalContext) festivalDistance(kind uint8) float64 {
+func (ec *poolEvalContext) festivalDistance(kind uint8) float64 {
 	bit := uint8(1) << kind
 	if ec.festMask&bit != 0 {
 		return ec.festDist[kind]
 	}
-	var d float64
-	switch kind {
-	case festChristmas:
-		d = float64(nearestMonthDay(ec.todayDays, ec.year, int(time.December), 25))
-	case festHalloween:
-		d = float64(nearestMonthDay(ec.todayDays, ec.year, int(time.October), 31))
-	case festValentineOrMay20:
-		d1 := nearestMonthDay(ec.todayDays, ec.year, int(time.February), 14)
-		d2 := nearestMonthDay(ec.todayDays, ec.year, int(time.May), 20)
-		d = float64(min(d1, d2))
-	default:
-		return math.Inf(1)
+	d := festivalDistanceFast(int(ec.doy), int(ec.leap), kind)
+	if !math.IsInf(d, 1) {
+		ec.festMask |= bit
+		ec.festDist[kind] = d
 	}
-	ec.festMask |= bit
-	ec.festDist[kind] = d
 	return d
 }
 
@@ -578,7 +798,7 @@ func (p *Policy) Weight(r Rule, c Context) float64 {
 		if !hasDate {
 			year, month, day = c.Now.Date()
 		}
-		d := festivalDistanceDays(daysFromCivil(year, int(month), day), year, r.Festival)
+		d := festivalDistanceByDate(year, month, day, r.Festival)
 		if r.FestivalMode == "Triangle" {
 			w += (r.FestivalWeight - w) * max(0, 1-d/r.RadiusDays)
 		} else {
@@ -602,15 +822,15 @@ func (p *Policy) Weight(r Rule, c Context) float64 {
 	return max(0, w)
 }
 
-func weightCompiled(cr *compiledRule, ec *evalContext) float64 {
+func weightCompiled(cr *compiledRule, ec *poolEvalContext) float64 {
 	f := cr.flags
-	if f&ruleNightOnly != 0 && ec.hour >= 8 && ec.hour < 23 {
+	if f&ruleNightOnly != 0 && ec.isDay {
 		return 0
 	}
 	if f&ruleSeasonOnly != 0 && cr.seasonOnly != ec.seasonID {
 		return 0
 	}
-	if f&ruleHasMove != 0 && (ec.min < 5 || ec.min >= 55 || ec.hour%2 != int(cr.hourParity)) {
+	if f&ruleHasMove != 0 && (ec.moveBad || ec.hourParity != cr.hourParity) {
 		return 0
 	}
 	w := cr.weight
@@ -620,7 +840,7 @@ func weightCompiled(cr *compiledRule, ec *evalContext) float64 {
 	if f&ruleHasWinter != 0 && ec.seasonID == seasonWinter {
 		w = cr.winterWeight
 	}
-	if f&ruleHasMorning != 0 && ec.hour >= 8 && ec.hour < 11 {
+	if f&ruleHasMorning != 0 && ec.isMorning {
 		w = cr.morningWeight
 	}
 	mealEligible := true
@@ -648,7 +868,7 @@ func weightCompiled(cr *compiledRule, ec *evalContext) float64 {
 	if f&ruleHasMeal != 0 && mealEligible && ec.mealMask&cr.mealMask != 0 {
 		w += cr.mealBoost
 	}
-	if f&ruleHasWork != 0 && (cr.workKind == workWorking && ec.working || cr.workKind == workCoding && ec.coding) {
+	if f&ruleHasWork != 0 && ec.workMask&cr.workMask != 0 {
 		w = cr.workWeight
 	}
 	return max(0, w)
@@ -691,84 +911,183 @@ func weightRule(r *Rule, ec *evalContext) float64 {
 	return max(0, w)
 }
 
-func (p *Policy) compiledPoolFor(pool string) (compiledPool, bool) {
+func (p *Policy) compiledPoolFor(pool string) *compiledPool {
 	switch pool {
 	case "Event":
-		return p.eventPool, len(p.eventPool.entries) > 0
+		if len(p.eventPool.baseWeights) > 0 {
+			return &p.eventPool
+		}
+		return nil
 	case "Idle":
-		return p.idlePool, len(p.idlePool.entries) > 0
+		if len(p.idlePool.baseWeights) > 0 {
+			return &p.idlePool
+		}
+		return nil
 	case "Click":
-		return p.clickPool, len(p.clickPool.entries) > 0
+		if len(p.clickPool.baseWeights) > 0 {
+			return &p.clickPool
+		}
+		return nil
 	case "Disabled":
-		return compiledPool{}, false
+		return nil
 	default:
 		if p.otherPools == nil {
-			return compiledPool{}, false
+			return nil
 		}
-		cp, ok := p.otherPools[pool]
-		if !ok || len(cp.entries) == 0 {
-			return compiledPool{}, false
+		cp := p.otherPools[pool]
+		if cp == nil || len(cp.baseWeights) == 0 {
+			return nil
 		}
-		return cp, true
+		return cp
 	}
 }
 
 // Choose picks a clip of pool by weight; ok is false when none may play.
 func (p *Policy) Choose(pool string, c Context, rnd *rand.Rand) (r Rule, ok bool) {
-	if p.compiled {
-		cp, found := p.compiledPoolFor(pool)
+	if !p.compiled {
+		idx, found := p.chooseSlowIdx(pool, c, rnd)
 		if !found {
 			return Rule{}, false
 		}
-		entries := cp.entries
-		if cp.poolFlags == 0 {
+		return p.Rules[idx], true
+	}
+	cp := p.compiledPoolFor(pool)
+	if cp == nil {
+		return Rule{}, false
+	}
+	if cp.poolFlags == 0 {
+		if cp.staticSum <= 0 {
+			return Rule{}, false
+		}
+		point := rnd.Float64() * cp.staticSum
+		ws := cp.baseWeights
+		for i, w := range ws {
+			if point -= w; point < 0 {
+				return p.Rules[cp.ruleIdx[i]], true
+			}
+		}
+		return p.Rules[cp.ruleIdx[len(ws)-1]], true
+	}
+	if cp.poolFlags == ruleNightOnly {
+		if hour := c.Now.Hour(); hour >= 8 && hour < 23 {
 			if cp.staticSum <= 0 {
 				return Rule{}, false
 			}
 			point := rnd.Float64() * cp.staticSum
-			for i := range entries {
-				if point -= entries[i].weight; point < 0 {
-					return p.Rules[entries[i].idx], true
+			ws := cp.baseWeights
+			for i, w := range ws {
+				if point -= w; point < 0 {
+					return p.Rules[cp.ruleIdx[i]], true
 				}
 			}
-			return p.Rules[entries[len(entries)-1].idx], true
-		}
-		ec := newPoolEvalContext(c, cp.poolFlags)
-		dyn := cp.dyn
-		type activeWeight struct {
-			w   float64
-			idx int32
-		}
-		var stack [128]activeWeight
-		active := stack[:0]
-		if len(entries) > len(stack) {
-			active = make([]activeWeight, 0, len(entries))
-		}
-		sum := 0.0
-		for i := range entries {
-			e := entries[i]
-			w := e.weight
-			if e.dynIdx >= 0 {
-				w = weightCompiled(&dyn[e.dynIdx], &ec)
-				if w <= 0 {
-					continue
+			for i := len(ws) - 1; i >= 0; i-- {
+				if ws[i] > 0 {
+					return p.Rules[cp.ruleIdx[i]], true
 				}
 			}
-			sum += w
-			active = append(active, activeWeight{w: w, idx: e.idx})
-		}
-		if len(active) == 0 {
 			return Rule{}, false
 		}
-		point := rnd.Float64() * sum
-		for i := range active {
-			if point -= active[i].w; point < 0 {
-				return p.Rules[active[i].idx], true
+	}
+	var idx int32
+	if len(cp.baseWeights) <= 8 {
+		idx, ok = p.chooseDynamicSmallIdx(cp, c, rnd)
+	} else {
+		idx, ok = p.chooseDynamicIdx(cp, c, rnd)
+	}
+	if !ok {
+		return Rule{}, false
+	}
+	return p.Rules[idx], true
+}
+
+func (p *Policy) evalDynamicWeights(cp *compiledPool, ws []float64, ec *poolEvalContext) float64 {
+	sum := cp.staticSum
+	if !ec.isDay && len(cp.nightDyn) > 0 {
+		for i := range cp.nightDyn {
+			nr := &cp.nightDyn[i]
+			ws[nr.slot] = nr.weight
+			sum += nr.weight
+		}
+	}
+	if ec.mealMask != 0 && len(cp.mealDyn) > 0 {
+		for i := range cp.mealDyn {
+			mr := &cp.mealDyn[i]
+			if ec.mealMask&mr.mealMask != 0 {
+				ws[mr.slot] = mr.activeW
+				sum += mr.delta
 			}
 		}
-		return p.Rules[active[len(active)-1].idx], true
 	}
+	if ec.workMask != 0 && len(cp.workDyn) > 0 {
+		for i := range cp.workDyn {
+			wr := &cp.workDyn[i]
+			if ec.workMask&wr.workMask != 0 {
+				ws[wr.slot] = wr.activeW
+				sum += wr.delta
+			}
+		}
+	}
+	for i := range cp.dyn {
+		d := &cp.dyn[i]
+		if w := weightCompiled(d, ec); w > 0 {
+			ws[d.slot] = w
+			sum += w
+		}
+	}
+	return sum
+}
 
+func (p *Policy) sampleWeightsIdx(cp *compiledPool, ws []float64, sum float64, rnd *rand.Rand) (int32, bool) {
+	if sum <= 0 {
+		return 0, false
+	}
+	point := rnd.Float64() * sum
+	i := 0
+	for ; i+4 <= len(ws); i += 4 {
+		s4 := (ws[i] + ws[i+1]) + (ws[i+2] + ws[i+3])
+		if point < s4 {
+			break
+		}
+		point -= s4
+	}
+	for ; i < len(ws); i++ {
+		if point -= ws[i]; point < 0 {
+			return cp.ruleIdx[i], true
+		}
+	}
+	for i := len(ws) - 1; i >= 0; i-- {
+		if ws[i] > 0 {
+			return cp.ruleIdx[i], true
+		}
+	}
+	return 0, false
+}
+
+func (p *Policy) chooseDynamicSmallIdx(cp *compiledPool, c Context, rnd *rand.Rand) (int32, bool) {
+	ec := newPoolEvalContext(c, cp.poolFlags)
+	var wbuf [8]float64
+	ws := wbuf[:len(cp.baseWeights)]
+	copy(ws, cp.baseWeights)
+	sum := p.evalDynamicWeights(cp, ws, &ec)
+	return p.sampleWeightsIdx(cp, ws, sum, rnd)
+}
+
+func (p *Policy) chooseDynamicIdx(cp *compiledPool, c Context, rnd *rand.Rand) (int32, bool) {
+	ec := newPoolEvalContext(c, cp.poolFlags)
+	n := len(cp.baseWeights)
+	var wbuf [128]float64
+	var ws []float64
+	if n <= len(wbuf) {
+		ws = wbuf[:n]
+	} else {
+		ws = make([]float64, n)
+	}
+	copy(ws, cp.baseWeights)
+	sum := p.evalDynamicWeights(cp, ws, &ec)
+	return p.sampleWeightsIdx(cp, ws, sum, rnd)
+}
+
+func (p *Policy) chooseSlowIdx(pool string, c Context, rnd *rand.Rand) (int32, bool) {
 	type entry struct {
 		idx int
 		w   float64
@@ -780,7 +1099,7 @@ func (p *Policy) Choose(pool string, c Context, rnd *rand.Rand) (r Rule, ok bool
 	if p.indexed {
 		indices := p.byPool[pool]
 		if len(indices) == 0 {
-			return Rule{}, false
+			return 0, false
 		}
 		for _, idx := range indices {
 			if w := weightRule(&p.Rules[idx], &ec); w > 0 {
@@ -800,15 +1119,15 @@ func (p *Policy) Choose(pool string, c Context, rnd *rand.Rand) (r Rule, ok bool
 		}
 	}
 	if len(all) == 0 {
-		return Rule{}, false
+		return 0, false
 	}
 	point := rnd.Float64() * sum
 	for _, e := range all {
 		if point -= e.w; point < 0 {
-			return p.Rules[e.idx], true
+			return int32(e.idx), true
 		}
 	}
-	return p.Rules[all[len(all)-1].idx], true
+	return int32(all[len(all)-1].idx), true
 }
 
 // daysFromCivil returns the number of days since 1970-01-01 for a Gregorian
