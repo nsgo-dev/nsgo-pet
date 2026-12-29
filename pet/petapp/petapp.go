@@ -2,7 +2,6 @@
 package petapp
 
 import (
-	"encoding/json"
 	"errors"
 	"log"
 	"slices"
@@ -11,6 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo-pet/pet"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/segmentio/encoding/json"
 )
 
 // Options are what an app brings.

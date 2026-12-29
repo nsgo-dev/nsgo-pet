@@ -2,12 +2,16 @@ package pet
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"image"
 	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +21,127 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
+
+type webmFile struct {
+	Segment struct {
+		Info struct {
+			TimecodeScale uint64  `ebml:"TimecodeScale"`
+			Duration      float64 `ebml:"Duration"`
+		} `ebml:"Info"`
+		Tracks struct {
+			TrackEntry []struct {
+				TrackNumber     uint64 `ebml:"TrackNumber"`
+				TrackType       uint64 `ebml:"TrackType"`
+				CodecID         string `ebml:"CodecID"`
+				DefaultDuration uint64 `ebml:"DefaultDuration"`
+				Video           *struct {
+					PixelWidth  uint64 `ebml:"PixelWidth"`
+					PixelHeight uint64 `ebml:"PixelHeight"`
+				} `ebml:"Video"`
+			} `ebml:"TrackEntry"`
+		} `ebml:"Tracks"`
+		Cluster []struct {
+			Timecode    uint64       `ebml:"Timecode"`
+			SimpleBlock []ebml.Block `ebml:"SimpleBlock"`
+			BlockGroup  []struct {
+				Block          ebml.Block `ebml:"Block"`
+				BlockAdditions struct {
+					BlockMore []struct {
+						BlockAddID      uint64 `ebml:"BlockAddID"`
+						BlockAdditional []byte `ebml:"BlockAdditional"`
+					} `ebml:"BlockMore"`
+				} `ebml:"BlockAdditions"`
+			} `ebml:"BlockGroup"`
+		} `ebml:"Cluster"`
+	} `ebml:"Segment"`
+}
+
+func demuxClipEBML(data []byte) (*clip, error) {
+	var f webmFile
+	if err := ebml.Unmarshal(bytes.NewReader(data), &f, ebml.WithIgnoreUnknown(true)); err != nil {
+		return nil, err
+	}
+	s := &f.Segment
+	scale := s.Info.TimecodeScale
+	if scale == 0 {
+		scale = 1_000_000
+	}
+	c := &clip{}
+	var track, frameDuration uint64
+	for _, t := range s.Tracks.TrackEntry {
+		if t.TrackType == trackVideo && t.Video != nil {
+			if t.CodecID != "V_VP9" {
+				return nil, fmt.Errorf("the video is %s, not VP9", t.CodecID)
+			}
+			track, frameDuration = t.TrackNumber, t.DefaultDuration
+			c.width, c.height = int(t.Video.PixelWidth), int(t.Video.PixelHeight)
+			break
+		}
+	}
+	if track == 0 {
+		return nil, errors.New("no video track")
+	}
+	nFrames := 0
+	for i := range s.Cluster {
+		nFrames += len(s.Cluster[i].SimpleBlock) + len(s.Cluster[i].BlockGroup)
+	}
+	c.frames = make([]clipFrame, 0, nFrames)
+	sorted := true
+	var prevAt time.Duration
+	add := func(cluster uint64, b ebml.Block, alpha []byte) error {
+		if b.TrackNumber != track {
+			return nil
+		}
+		if len(b.Data) != 1 {
+			return fmt.Errorf("a video block holds %d frames, not one", len(b.Data))
+		}
+		at := time.Duration((int64(cluster) + int64(b.Timecode)) * int64(scale))
+		if len(c.frames) > 0 && at < prevAt {
+			sorted = false
+		}
+		prevAt = at
+		c.frames = append(c.frames, clipFrame{at: at, color: b.Data[0], alpha: alpha})
+		return nil
+	}
+	for i := range s.Cluster {
+		cl := &s.Cluster[i]
+		for j := range cl.SimpleBlock {
+			if err := add(cl.Timecode, cl.SimpleBlock[j], nil); err != nil {
+				return nil, err
+			}
+		}
+		for j := range cl.BlockGroup {
+			g := &cl.BlockGroup[j]
+			var alpha []byte
+			for k := range g.BlockAdditions.BlockMore {
+				m := &g.BlockAdditions.BlockMore[k]
+				if m.BlockAddID == alphaAddID || m.BlockAddID == 0 {
+					alpha = m.BlockAdditional
+				}
+			}
+			if err := add(cl.Timecode, g.Block, alpha); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if len(c.frames) == 0 {
+		return nil, errors.New("no video frames")
+	}
+	if !sorted {
+		slices.SortStableFunc(c.frames, func(a, b clipFrame) int { return cmp.Compare(a.at, b.at) })
+	}
+	last := c.frames[len(c.frames)-1].at
+	switch {
+	case s.Info.Duration > 0:
+		c.duration = time.Duration(s.Info.Duration * float64(scale))
+	case frameDuration > 0:
+		c.duration = last + time.Duration(frameDuration)
+	case len(c.frames) > 1:
+		c.duration = last + last/time.Duration(len(c.frames)-1)
+	}
+	c.duration = max(c.duration, last)
+	return c, nil
+}
 
 func refToRGBA(p *yuvPlanes, dst *image.RGBA, a *yuvPlanes) {
 	m := bt601Limited
@@ -55,9 +180,9 @@ func refToRGBA(p *yuvPlanes, dst *image.RGBA, a *yuvPlanes) {
 			c := m.y * (int32(ys[col]) - black)
 			d := int32(us[col/2]) - 128
 			e := int32(vs[col/2]) - 128
-			r := clamp8((c + m.rv*e + 128) >> 8)
-			g := clamp8((c - m.gu*d - m.gv*e + 128) >> 8)
-			b := clamp8((c + m.bu*d + 128) >> 8)
+			r := int32(clamp8((c + m.rv*e + 128) >> 8))
+			g := int32(clamp8((c - m.gu*d - m.gv*e + 128) >> 8))
+			b := int32(clamp8((c + m.bu*d + 128) >> 8))
 			if alpha < 255 {
 				r, g, b = (r*alpha+127)/255, (g*alpha+127)/255, (b*alpha+127)/255
 			}
@@ -155,7 +280,7 @@ func TestPremul8ExactAllValues(t *testing.T) {
 			if alpha == 0 {
 				want = 0
 			}
-			px := packPremul(uint64(v), uint64(255-v), uint64(v>>1), uint32(alpha))
+			px := packPremul(uint8(v), uint8(255-v), uint8(v>>1), uint8(alpha))
 			gotR := int32(px & 0xff)
 			gotG := int32((px >> 8) & 0xff)
 			gotB := int32((px >> 16) & 0xff)
@@ -608,6 +733,84 @@ func TestPolicyCompiledParityAllPacks(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+func TestClipPlayerStopDrainsFreeBuffers(t *testing.T) {
+	pl := &clipPlayer{
+		load: 3,
+		free: make(chan *image.RGBA, clipBuffers),
+	}
+	for range clipBuffers {
+		pl.free <- image.NewRGBA(image.Rect(0, 0, 4, 4))
+	}
+	pl.stop()
+	if pl.load != 4 {
+		t.Fatalf("stop() load = %d, want 4", pl.load)
+	}
+	if pl.free != nil {
+		t.Fatal("stop() did not clear pl.free")
+	}
+}
+
+func TestLoadDemuxedClipCache(t *testing.T) {
+	src := filepath.Join(appPets, "bigbluefish", "webm", "待机呼吸休闲.webm")
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(t.TempDir(), "clip.webm")
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c1, err := loadDemuxedClip(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := loadDemuxedClip(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c1 != c2 {
+		t.Fatal("second loadDemuxedClip did not hit cache")
+	}
+	// Updating mtime invalidates the cache entry.
+	future := time.Now().Add(5 * time.Second)
+	if err := os.Chtimes(tmp, future, future); err != nil {
+		t.Fatal(err)
+	}
+	c3, err := loadDemuxedClip(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c3 == c1 {
+		t.Fatal("loadDemuxedClip returned stale entry after mtime change")
+	}
+}
+
+func TestPolicyUnknownFestivalStaticFolding(t *testing.T) {
+	raw := []byte(`[
+		{"Id": "tri-zero", "File": "a.webm", "Pool": "Event", "Weight": 0, "Festival": "MidAutumn", "RadiusDays": 7, "FestivalMode": "Triangle", "FestivalWeight": 1000},
+		{"Id": "tri-pos", "File": "b.webm", "Pool": "Event", "Weight": 50, "Festival": "MidAutumn", "RadiusDays": 7, "FestivalMode": "Triangle", "FestivalWeight": 1000, "Meal": "Lunch", "MealBoost": 200},
+		{"Id": "step-meal", "File": "c.webm", "Pool": "Event", "Weight": 50, "Festival": "MidAutumn", "RadiusDays": 7, "FestivalWeight": 1000, "Meal": "Lunch", "MealBoost": 200}
+	]`)
+	pol, err := NewPolicy(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pol.eventPool.entries) != 2 {
+		t.Fatalf("eventPool entries = %d, want 2 (tri-zero folded out)", len(pol.eventPool.entries))
+	}
+	ref := &Policy{Rules: pol.Rules, byID: pol.byID}
+	ctx := Context{Now: time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)}
+	r1 := rand.New(rand.NewPCG(9, 10))
+	r2 := rand.New(rand.NewPCG(9, 10))
+	for range 50 {
+		g, gok := pol.Choose("Event", ctx, r1)
+		w, wok := ref.Choose("Event", ctx, r2)
+		if gok != wok || g.ID != w.ID {
+			t.Fatalf("Choose = (%q,%v), want (%q,%v)", g.ID, gok, w.ID, wok)
 		}
 	}
 }
