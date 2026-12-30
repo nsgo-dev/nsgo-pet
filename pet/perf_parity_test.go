@@ -354,7 +354,7 @@ func TestPolicyChooseUnindexedAndOverflow(t *testing.T) {
 			{ID: "a", Pool: "Idle", Weight: 10},
 			{ID: "b", Pool: "Event", Weight: 50, Frames: 4, FrameMs: 100},
 		},
-		byID: map[string]Rule{},
+		byID: map[string]int32{},
 	}
 	if !unindexed.hasSheets() || !unindexed.hasVideos() {
 		t.Fatalf("unindexed hasSheets=%v hasVideos=%v, want true/true", unindexed.hasSheets(), unindexed.hasVideos())
@@ -872,6 +872,46 @@ func TestUniformAlphaWordAllBytes(t *testing.T) {
 		for i, v := range buf {
 			if int(v) != a {
 				t.Fatalf("uniformAlphaWord[%d] byte %d = %d", a, i, v)
+			}
+		}
+	}
+}
+
+func TestYUVLUTShiftedRangeNoOverflow(t *testing.T) {
+	luts := []*yuvLUT{&bt601LimitedLUT, &bt709LimitedLUT, &bt601FullLUT, &bt709FullLUT}
+	for li, lut := range luts {
+		for _, y := range []byte{0, 16, 128, 235, 255} {
+			cy := lut.y[y]
+			for _, u := range []byte{0, 16, 128, 240, 255} {
+				bu := lut.bu[u]
+				gu := lut.gu[u]
+				for _, v := range []byte{0, 16, 128, 240, 255} {
+					rv := lut.rv[v]
+					gUV := gu + lut.gv[v]
+					rIdx := (cy + rv) >> yuvIndexShift
+					gIdx := (cy + gUV) >> yuvIndexShift
+					bIdx := (cy + bu) >> yuvIndexShift
+					if rIdx >= 1024 || gIdx >= 1024 || bIdx >= 1024 {
+						t.Fatalf("lut=%d y=%d u=%d v=%d: out of range (%d,%d,%d)", li, y, u, v, rIdx, gIdx, bIdx)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestUniformPremulClampTablesParity(t *testing.T) {
+	for a := range 256 {
+		pct := getPremulClampTables(uint8(a))
+		for i := range 1024 {
+			c := clampTab[i]
+			want := packPremul(c, c, c, uint8(a))
+			if a == 0 {
+				want = 0
+			}
+			got := pct.r[i] | pct.g[i] | pct.b[i]
+			if got != want {
+				t.Fatalf("alpha=%d idx=%d: got %#08x, want %#08x", a, i, got, want)
 			}
 		}
 	}

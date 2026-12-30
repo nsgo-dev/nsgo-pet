@@ -150,7 +150,7 @@ type compiledPool struct {
 // Policy chooses a pet's clips by pool and weight, a port of Big Blue Fish's CompanionAnimationPolicy.
 type Policy struct {
 	Rules      []Rule
-	byID       map[string]Rule
+	byID       map[string]int32
 	byPool     map[string][]int
 	idlePool   compiledPool
 	eventPool  compiledPool
@@ -386,7 +386,7 @@ func NewPolicy(data []byte) (*Policy, error) {
 	}
 	p := &Policy{
 		Rules:    rules,
-		byID:     make(map[string]Rule, len(rules)),
+		byID:     make(map[string]int32, len(rules)),
 		indexed:  true,
 		compiled: true,
 	}
@@ -429,7 +429,7 @@ func NewPolicy(data []byte) (*Policy, error) {
 		if err := r.checkSheet(); err != nil {
 			return nil, err
 		}
-		p.byID[r.ID] = *r
+		p.byID[r.ID] = int32(i)
 		if r.sheet() {
 			p.hasSheet = true
 		} else {
@@ -495,7 +495,17 @@ func (p *Policy) hasVideos() bool {
 }
 
 // Find returns the rule named id, the zero Rule when there is none.
-func (p *Policy) Find(id string) Rule { return p.byID[id] }
+func (p *Policy) Find(id string) Rule {
+	if idx, ok := p.byID[id]; ok {
+		return p.Rules[idx]
+	}
+	return Rule{}
+}
+
+func (p *Policy) hasID(id string) bool {
+	_, ok := p.byID[id]
+	return ok
+}
 
 // Season is the northern season of t's month.
 func Season(t time.Time) string { return seasonOf(t.Month()) }
@@ -914,32 +924,13 @@ func weightRule(r *Rule, ec *evalContext) float64 {
 func (p *Policy) compiledPoolFor(pool string) *compiledPool {
 	switch pool {
 	case "Event":
-		if len(p.eventPool.baseWeights) > 0 {
-			return &p.eventPool
-		}
-		return nil
+		return &p.eventPool
 	case "Idle":
-		if len(p.idlePool.baseWeights) > 0 {
-			return &p.idlePool
-		}
-		return nil
+		return &p.idlePool
 	case "Click":
-		if len(p.clickPool.baseWeights) > 0 {
-			return &p.clickPool
-		}
-		return nil
-	case "Disabled":
-		return nil
-	default:
-		if p.otherPools == nil {
-			return nil
-		}
-		cp := p.otherPools[pool]
-		if cp == nil || len(cp.baseWeights) == 0 {
-			return nil
-		}
-		return cp
+		return &p.clickPool
 	}
+	return p.otherPools[pool]
 }
 
 // Choose picks a clip of pool by weight; ok is false when none may play.
@@ -952,7 +943,7 @@ func (p *Policy) Choose(pool string, c Context, rnd *rand.Rand) (r Rule, ok bool
 		return p.Rules[idx], true
 	}
 	cp := p.compiledPoolFor(pool)
-	if cp == nil {
+	if cp == nil || len(cp.baseWeights) == 0 {
 		return Rule{}, false
 	}
 	if cp.poolFlags == 0 {
