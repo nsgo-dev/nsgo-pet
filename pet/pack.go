@@ -177,11 +177,11 @@ func (p *Pack) Check() error {
 		return fmt.Errorf("pet.json: width and height must be positive")
 	}
 	for _, id := range [4]string{p.Clips.Greeting, p.Clips.Exit, p.Clips.Drag, p.Clips.Idle} {
-		if p.Policy.Find(id).ID != id || id == "" {
+		if id == "" || !p.Policy.hasID(id) {
 			return fmt.Errorf("pet.json names clip %q, which animations.json lacks", id)
 		}
 	}
-	if p.Clips.Daily != "" && p.Policy.Find(p.Clips.Daily).ID == "" {
+	if p.Clips.Daily != "" && !p.Policy.hasID(p.Clips.Daily) {
 		return fmt.Errorf("pet.json names daily clip %q, which animations.json lacks", p.Clips.Daily)
 	}
 	return nil

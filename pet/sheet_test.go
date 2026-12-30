@@ -233,9 +233,9 @@ func TestMixedPackWaitsForItsImage(t *testing.T) {
 	pack := dot(t)
 	rules := append([]Rule(nil), pack.Policy.Rules...)
 	rules = append(rules, Rule{ID: "film", File: "film.webm", Pool: "Disabled"})
-	policy := &Policy{Rules: rules, byID: map[string]Rule{}}
-	for _, r := range rules {
-		policy.byID[r.ID] = r
+	policy := &Policy{Rules: rules, byID: map[string]int32{}}
+	for i, r := range rules {
+		policy.byID[r.ID] = int32(i)
 	}
 	mixed := *pack
 	mixed.Policy = policy
@@ -312,7 +312,6 @@ func TestStateClipPlaysOnce(t *testing.T) {
 	for i := range pack.Policy.Rules {
 		if pack.Policy.Rules[i].ID == "busy" {
 			pack.Policy.Rules[i].Once = true
-			pack.Policy.byID["busy"] = pack.Policy.Rules[i]
 		}
 	}
 	var state *core.Signal[string]

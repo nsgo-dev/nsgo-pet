@@ -525,7 +525,7 @@ func (p *Pet) finished() {
 		return
 	case phaseOutbound:
 		if m := p.move; m != nil {
-			p.moveTo(m.end)
+			p.moveTo(m.end, m.origin.Y)
 			p.play(p.mustChoose("Idle"), phaseBetweenMoves, false)
 			return
 		}
@@ -537,7 +537,7 @@ func (p *Pet) finished() {
 		}
 	case phaseReturn:
 		if m := p.move; m != nil {
-			p.moveTo(m.origin.X)
+			p.moveTo(m.origin.X, m.origin.Y)
 			p.move = nil
 		}
 	case phaseStartup:
@@ -632,12 +632,11 @@ func (p *Pet) progress(position time.Duration) {
 		return
 	}
 	m.lastX, m.hasLastX = x, true
-	p.moveTo(x)
+	p.moveTo(x, m.origin.Y)
 }
 
-func (p *Pet) moveTo(x core.Points) {
-	f := desktop.Frame(p.cx)
-	p.setFrame(desktop.WindowFrame{X: x, Y: f.Y, Move: true})
+func (p *Pet) moveTo(x, y core.Points) {
+	p.setFrame(desktop.WindowFrame{X: x, Y: y, Move: true})
 }
 
 // screen is the visible frame of the display the window is on, the main display's when none holds its center.
